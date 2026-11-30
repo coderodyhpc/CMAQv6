@@ -119,9 +119,6 @@
 #    ModGas=gas/${ChemSolver}
 # endif
 
-# ModGas=gas/ebi_${Mechanism}       #> gas-phase chemistry solver (see $CMAQ_MODEL/CCTM/src/gas)
-#                                            #> use gas/ros3 or gas/smvgear for a solver independent
-#                                            #  of the photochemical mechanism
  ModUtil=util/util                  #> CCTM utility modules
  ModDiag=diag                       #> CCTM diagnostic modules
  Tracer=trac0                      #> tracer configuration directory under
