@@ -21,30 +21,19 @@
  export REPOROOT=$CCTM_SRC
 
 #> Controls for managing the source code and MPI compilation
-CompileBLDMAKE=true      #> Recompile the BLDMAKE utility from source
+ CompileBLDMAKE=true      #> Recompile the BLDMAKE utility from source
                          #>   comment out to use an existing BLDMAKE executable
-CopySrc=true             #> copy the source files into the build directory
+ CopySrc=true             #> copy the source files into the build directory
 #set CopySrcTree=true    #> copy the source files and directory tree into the build directory
 #set MakeFileOnly=true   #> uncomment to build a Makefile, but do not compile;
                          #>   comment out to compile the model (default if not set)
 #set build_mech                        #> uncomment to build mechanism source code files using the
                                        #>   chemmech utility.
-
-#> Below are chemmech options for revising the mechanism definitions file. The option needs information on the
-#> composition of each chemistry. See UTIL/chemmech/README.md for more information.
-#> Uncomment to use.
-#>    Rewrite reactions by appending them with changes in tracked atoms or elements from reactants to products
-      #setenv COMPUTE_DELTA_ATOMS F
-#>    The species namelist contains the composition information as comments at the end of lines defining species.
-#>    Note that if a defining line does not have an ending comment, the species is taken to have none of the tacked atoms.
-#>    If NAMELISTS_LIST_ATOMS equals F, an additional ASCII file contains the information.
-      #setenv NAMELISTS_LIST_ATOMS T
-
 #clobber_mech=true                     #> when commented, the bldit_mech.csh script will halt if
                                        #>   newly created mechanism files are attempting replace
                                        #>   existing ones. When uncommented, the existing files
                                        #>   will be overwritten.
-ParOpt=true             #> uncomment to build a multiple processor (MPI) executable;
+ ParOpt=true             #> uncomment to build a multiple processor (MPI) executable;
                         #>   comment out for a single processor (serial) executable
 #DistrEnv=true                         #> uncomment to distribute environmental variables to multiple machines
                                        #>   comment out for a single processor (serial) executable (MPI only)
@@ -62,7 +51,7 @@ ParOpt=true             #> uncomment to build a multiple processor (MPI) executa
 #DDM3D_CCTM=True                       #> uncomment to compile CCTM with DDM-3D activated
                                        #>   comment out to use standard process
 #> WRF-CMAQ coupled model 
-build_wrf_cmaq=True                    #> uncomment to build WRF-CMAQ coupled model; 
+ build_wrf_cmaq=True                    #> uncomment to build WRF-CMAQ coupled model; 
                                        #>   comment out for off-line chemistry 
 
 #> MPAS-CMAQ coupled model
@@ -72,22 +61,14 @@ build_wrf_cmaq=True                    #> uncomment to build WRF-CMAQ coupled mo
 #potvortO3=True
 
 #> Working directory and Version IDs
-# if [ "$ISAM_CCTM" == "True" ]; then
-#     echo "ISAM"
-#     VRSN=v6_ISAM              #> model configuration ID for CMAQ_ISAM
-# elif [ "$DDM3D_CCTM" == "True" ]; then
-#     echo "DDM3D"
-#     VRSN=v6_DDM3D             #> model configuration ID for CMAQ_DDM
-# else
-     VRSN=v6                 #> model configuration ID for CMAQ
-# fi
+ VRSN=v6                 #> model configuration ID for CMAQ
 
  EXEC=CCTM_${VRSN}.exe          #> executable name
  CFG=CCTM_${VRSN}.cfg          #> configuration file name
  echo "EXEC equals $EXEC $CFG"
-# if [ $build_wrf_cmaq == "True" ]; then            # WRF Version used for WRF-CMAQ Model (must be v4.4+)
-#    WRF_VRSN=v4.4.1
-# fi
+ if [ $build_wrf_cmaq == "True" ]; then            # WRF Version used for WRF-CMAQ Model (must be v4.4+)
+    WRF_VRSN=v4.4.1
+ fi
 
 #========================================================================
 #> CCTM Science Modules
@@ -114,16 +95,16 @@ build_wrf_cmaq=True                    #> uncomment to build WRF-CMAQ coupled mo
                                    #>     (see $CMAQ_MODEL/CCTM/src/phot)
  Mechanism=cracmm3            #> chemical mechanism (see $CMAQ_MODEL/CCTM/src/MECHS)
  ModMech=MECHS/${Mechanism}
-# if [ ${Mechanism} =~ *ae7* ]; then       #> ae7 family of aero and cloud chem
- ModAero=aero/aero7                   # > aerosol chemistry module (see $CMAQ_MODEL/CCTM/src/aero)
- ModCloud=cloud/acm_ae7               # > cloud chemistry module (see $CMAQ_MODEL/CCTM/src/cloud)
-# elif [ ${Mechanism} =~ *ae6* ]; then     #> ae6 family of aero and cloud chem
-#     ModAero=aero/aero6                   # > aerosol chemistry module (see $CMAQ_MODEL/CCTM/src/aero)
-#     ModCloud=cloud/acm_ae6               # > cloud chemistry module (see $CMAQ_MODEL/CCTM/src/cloud)
-# elif [ ${Mechanism} =~ *cracmm* ]; then  #> CRACMM family of aero and cloud chem
-#     ModAero=aero/cracmm                  # > aerosol chemistry module (see $CMAQ_MODEL/CCTM/src/aero)
-#     ModCloud=cloud/acm_cracmm            # > cloud chemistry module (see $CMAQ_MODEL/CCTM/src/cloud)
-# fi
+ if [[ ${Mechanism} == *ae7* ]]; then #> ae7 family of aero and cloud chem       
+     ModAero=aero/aero7                   # > aerosol chemistry module (see $CMAQ_MODEL/CCTM/src/aero)
+     ModCloud=cloud/acm_ae7               # > cloud chemistry module (see $CMAQ_MODEL/CCTM/src/cloud)
+ elif [[ ${Mechanism} == *ae6* ]]; then     #> ae6 family of aero and cloud chem
+     ModAero=aero/aero6                   # > aerosol chemistry module (see $CMAQ_MODEL/CCTM/src/aero)
+     ModCloud=cloud/acm_ae6               # > cloud chemistry module (see $CMAQ_MODEL/CCTM/src/cloud)
+ elif [ ${Mechanism} == *cracmm* ]; then  #> CRACMM family of aero and cloud chem
+     ModAero=aero/cracmm                  # > aerosol chemistry module (see $CMAQ_MODEL/CCTM/src/aero)
+     ModCloud=cloud/acm_cracmm            # > cloud chemistry module (see $CMAQ_MODEL/CCTM/src/cloud)
+ fi
 
 # Gas chem solver
 # if [ ${Mechanism} == cb6r5m_ae7_aq ]; then  #> Gas-phase chemistry solver options ($CMAQ_MODEL/CCTM/src/gas)
