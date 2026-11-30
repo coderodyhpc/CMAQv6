@@ -131,11 +131,11 @@
  echo " "
  echo "End SCIENCE MODULE"
  echo " "
+ 
 #============================================================================================
 #> Computing System Configuration:
 #>    Most of these settings are done in config.cmaq
 #============================================================================================
-
  export FC=${myFC}                     #> path of Fortan compiler; set in config.cmaq
  FP=$FC                       #> path of Fortan preprocessor; set in config.cmaq
  CC=${myCC}                   #> path of C compiler; set in config.cmaq
@@ -281,42 +281,6 @@ echo "End Multiprocessing"
  fi
 echo "SENS $SENS"
 
-#> Build Mechanism Files and instruct build-make to look
-#> in the CHEMMECH output folder for the files
-# if ( $?build_mech ) then
-#
-#    # Note: modifying existing or creating new chemical mechanisms
-#    # can lead to unstable or highly inaccurate representations of
-#    # atmospheric chemical predictions when applying the EBI solvers.
-#    # EBI solvers are highly characterized and tested before
-#    # application. The CMAQ development team recommends using the
-#    # generalized solvers, Rosenbrock or Gear, with user-defined
-#    # mechanisms.
-#
-#    # Because the bldit_cctm script is executing the bldit_mech
-#    # processor, we will assume that the source location for the new
-#    # mechanism files is in the CMAQ repo. There will also be an
-#    # error check for overwriting an existing mechanism that can be
-#    # disabled using the mech_clobber variable above.
-#    setenv MECH_SRC ${CMAQ_REPO}/CCTM/src/${ModMech}
-#    setenv TRAC_NML ${CMAQ_REPO}/CCTM/src/MECHS/trac0/Species_Table_TR_0.nml
-#    setenv MECH_OUT ${CMAQ_REPO}/CCTM/src/${ModMech}
-#    setenv EBI_SOLVER_OUT ${CMAQ_REPO}/CCTM/src/${ModGas}
-#    if ( $?clobber_mech ) then
-#      setenv CLOBBER_MECH TRUE
-#    else
-#      setenv CLOBBER_MECH FALSE
-#    endif
-
-#    cd ${CMAQ_HOME}/CCTM/scripts
-#    ./bldit_mech.csh ${compiler} ${compilerVrsn}
-#    if ( $? != 0 ) then
-#      echo ""
-#      echo "bldit_mech did not finish correctly --> Build Process Halted"
-#      exit 1
-#    endif
-# endif
-
 #> Tracer configuration files
  ModTrac=MECHS/$Tracer
 
@@ -351,13 +315,6 @@ echo "SENS $SENS"
  ICL_EMCTL=$GlobInc/fixed/emctrl
 # ICL_PA=$GlobInc/procan/$PAOpt
 
- #Test with xlib commented out
-# if [ ParOpt ]
-# then
-#    ICL_MPI= .  #$xLib_Base/$xLib_3
-# fi
-
-
  ICL_MPI=$ICL_PAR
 
 #> If the source code is being copied to the build directory,
@@ -375,16 +332,6 @@ echo "SENS $SENS"
 #       /bin/cp -fp ${ICL_MPI}/mpif.h ${Bld}
   echo " "
     fi
-
-#    ICL_PAR   = .
-#    ICL_CONST = .
-#    ICL_FILES = .
-#    ICL_EMCTL = .
-#    # ICL_PA    = .
-#    if [ ParOpt ]
-#    then
-#       ICL_MPI   = .
-#    fi
  fi
 
  STX1=" -DSUBST_BARRIER=${Popt}_BARRIER\
@@ -770,16 +717,6 @@ Cfile=${Bld}/${CFG}.bld      # Config Filename
 
    echo "Bld Flags ___ 2 ___ $bld_flags"
 
-# if [ Debug_CCTM ]
-# then
-#    bld_flags="${bld_flags} -debug_cctm"
-# fi
-
-# if [ ISAM_CCTM ]
-# then
-#    bld_flags="${bld_flags} -isam_cctm"
-# fi
-
  if [ $build_wrf_cmaq=='true' ]
  then
    bld_flags="${bld_flags} -twoway"
@@ -823,52 +760,3 @@ Cfile=${Bld}/${CFG}.bld      # Config Filename
  endif
  mv ${CFG}.bld $Bld/${CFG}
 
-##> If Building WRF-CMAQ, download WRF, download auxillary files and build
-##> model
-# if ( $?build_wrf_cmaq ) then
-#
-##> Check if the user has git installed on their system
-#  git --version >& /dev/null
-#
-#  if ($? == 0) then
-#   set git_check
-#  endif
-#
-#  if ($?git_check) then
-#
-#    cd $CMAQ_HOME/CCTM/scripts
-#
-#    # Downlad WRF repository from GitHub and put CMAQv5.4 into it
-#    set WRF_BLD = BLD_WRF${WRF_VRSN}_CCTM_${VRSN}_${compilerString}
-#    setenv wrf_path ${CMAQ_HOME}/CCTM/scripts/${WRF_BLD}
-#    setenv WRF_CMAQ 1
-#
-#    if ( ! -d $WRF_BLD ) then
-#      git clone --branch ${WRF_VRSN} https://github.com/wrf-model/WRF.git ./$WRF_BLD >& /dev/null
-#      cd $wrf_path
-#      mv $Bld ./cmaq
-#
-#      # Configure WRF
-#        ./configure <<EOF
-#        ${WRF_ARCH}
-#        1
-#EOF
-#
-#    else
-#      # Clean-up
-#      rm -r $Bld
-#      cd $wrf_path
-#    endif
-#
-#     # Compile WRF-CMAQ
-#     ./compile em_real |& tee -a wrf-cmaq_buildlog.log
-#
-#     cd ${CMAQ_HOME}/CCTM/scripts
-#
-#   endif
-#
-# endif
-
-
-
-###exit
