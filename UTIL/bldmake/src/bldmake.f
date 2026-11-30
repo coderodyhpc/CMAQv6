@@ -796,7 +796,8 @@
 
       If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Eq. 'PARIO' ) Then
         Write( lfn, '(a)' ) "First CONDITION"
-        !Do n = 1, n_modules
+        Do n = 1, n_modules
+           write (*,*) "NUMBER_OF_MODULES ", n, n_modules 
         !  Call orderfiles( module(n), .False., nfiles, filename )
         !  If ( nfiles .Gt. 0 ) Then
         !    modname = module(n)%name
@@ -815,7 +816,7 @@
         !    End Do
 
         !  End If
-        !End Do
+        End Do
 
       Else If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Ne. 'PARIO' ) Then
         Write( lfn, '(a)' ) "Seconf CONDITION"
