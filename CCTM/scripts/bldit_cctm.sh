@@ -195,13 +195,13 @@
 
 #> If the WRF-CMAQ coupled model is being built,
 #> then just generate the Makefile. Don't compile.
- if [ $build_wrf_cmaq == 'true' ]
- then
-    MakeFileOnly=true   
+# if [ $build_wrf_cmaq == 'true' ]
+# then
+ MakeFileOnly=true   
 #   Modwrfcmaq = wrf_cmaq
-    Modwrfcmaq=twoway
-    Modcoupler=unified_coupler
- fi
+ Modwrfcmaq=twoway
+ Modcoupler=unified_coupler
+# fi
 
 #> If the MPAS-CMAQ coupled model is being built,
 #> then just generate the Makefile. Don't compile.
