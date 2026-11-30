@@ -797,7 +797,7 @@
       If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Eq. 'PARIO' ) Then
         Write( lfn, '(a)' ) "First CONDITION"
         Do n = 1, n_modules
-          write (*,*) "NUMBER_OF_MODULES ", n, nfiles
+          write (*,*) "NUMBER_OF_MODULES ", n, nfiles, module(n)%name
           Call orderfiles( module(n), .False., nfiles, filename )
           If ( nfiles .Gt. 0 ) Then
             modname = module(n)%name
