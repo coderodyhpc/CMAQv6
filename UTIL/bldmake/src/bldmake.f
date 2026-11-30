@@ -684,19 +684,6 @@
 
 ! write include lines
       Write( lfn, '(/" INCLUDES = ",$)' )
-      Write( lfn, '(a)' )  path
-      Write( lfn, '(a)' )  pathStr( 1 )
-
-!++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-!  include(n)%name  include(n)%path
-!  SUBST_PE_COMM = ./PE_COMM.EXT             <- BASE_INC
-!  SUBST_FILES_ID = ./FILES_CTM.EXT          <- BASE_INC
-!  SUBST_EMISPRM = ./EMISPRM.EXT             <- BASE_INC
-!  SUBST_PACTL_ID = ./PA_CTL.EXT             <- PA_INC
-!  SUBST_PACMN_ID = ./PA_CMN.EXT             <- PA_INC
-!  SUBST_PADAT_ID = ./PA_DAT.EXT             <- PA_INC
-!++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-
       Do n = 1, n_includes
         path = include( n )%path
         Map = pathMap( n )
@@ -809,26 +796,26 @@
 
       If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Eq. 'PARIO' ) Then
         Write( lfn, '(a)' ) "First CONDITION"
-        Do n = 1, n_modules
-          Call orderfiles( module(n), .False., nfiles, filename )
-          If ( nfiles .Gt. 0 ) Then
-            modname = module(n)%name
-            Call ucase( modname )
-            Write( lfn, '(//a," =",$)' ) Trim( modname )
-            objStr = Trim( objStr ) // ' $(' // Trim( modname ) // ')'
-            If ( n .Eq. 2 ) Then
-            objStr = Trim( objStr ) // ' $(' // Trim( tobjStr ) // ')'
-            End If
+        !Do n = 1, n_modules
+        !  Call orderfiles( module(n), .False., nfiles, filename )
+        !  If ( nfiles .Gt. 0 ) Then
+        !    modname = module(n)%name
+        !    Call ucase( modname )
+        !    Write( lfn, '(//a," =",$)' ) Trim( modname )
+        !    objStr = Trim( objStr ) // ' $(' // Trim( modname ) // ')'
+        !    If ( n .Eq. 2 ) Then
+        !    objStr = Trim( objStr ) // ' $(' // Trim( tobjStr ) // ')'
+        !    End If
 
-            Do i = 1, nfiles
-              pos = Index( filename(i), '.' )
-              If ( pos .Le. 0 ) Cycle
-              obj = filename(i)(1:pos) // 'o'
-              Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
-            End Do
+        !    Do i = 1, nfiles
+        !      pos = Index( filename(i), '.' )
+        !      If ( pos .Le. 0 ) Cycle
+        !      obj = filename(i)(1:pos) // 'o'
+        !      Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
+        !    End Do
 
-          End If
-        End Do
+        !  End If
+        !End Do
 
       Else If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Ne. 'PARIO' ) Then
         Write( lfn, '(a)' ) "Seconf CONDITION"
