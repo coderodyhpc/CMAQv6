@@ -220,6 +220,10 @@
       cpp_flags = ' '
       link_flags = ' '
 
+      write (*,*) "READ_CFG"
+      write (*,*) "READ_CFG"
+      write (*,*) "READ_CFG"
+
       Do
         Read ( lfn, '(a)', iostat=status ) record
         If ( status .Ne. 0 ) Exit
@@ -458,6 +462,7 @@
         End If
 
         If ( key .Eq. 'MODULE' ) Then
+          write (*,*) "MODULE_CFG ", model_configuration, n_modules, fields(2)  
           if ((model_configuration == offline)    .or.
      &        (model_configuration == wrf_cmaq)   .or.
      &        ((model_configuration == mpas_cmaq) .and.
@@ -1069,8 +1074,8 @@
       Integer :: msort
       Integer :: nmodfiles
 
-      write (*,*) "ORDERFILES "
-      write (*,*) "NMODULES ", n_modules
+      !write (*,*) "ORDERFILES "
+      !write (*,*) "NMODULES ", n_modules
 ! Build list of files to sort
       nfiles = 0
 ! If global, build list from all modules
