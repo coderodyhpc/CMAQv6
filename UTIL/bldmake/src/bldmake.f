@@ -792,12 +792,12 @@
       modname1 = module(1)%name; Call ucase( modname1 )
       modname2 = module(2)%name; Call ucase( modname2 )
       
-      Write( lfn, '(a)' ) "GLOBAL MODULES - GLOBAL MODULES - GLOBAL MODULES"
+      write (*,*) "GLOBAL MODULES - GLOBAL MODULES - GLOBAL MODULES ", modname1
 
       If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Eq. 'PARIO' ) Then
         Write( lfn, '(a)' ) "First CONDITION"
         Do n = 1, n_modules
-          write (*,*) "NUMBER_OF_MODULES ", n, module(n), nfiles, filename 
+          write (*,*) "NUMBER_OF_MODULES ", n
           Call orderfiles( module(n), .False., nfiles, filename )
         !  If ( nfiles .Gt. 0 ) Then
         !    modname = module(n)%name
