@@ -17,1250 +17,1214 @@
 !-----------------------------------------------------------------------!
 
 !-------------------------------------------------------------------------------
-!     PROGRAM bldmake
-!     Generate a Makefile for source files extracted from a git repository
-!     originally written in C by Steve Thorpe
-!     rewritten in Fortran by Steve Howard (for a CVS repository)
-!     redone to meet CMAQ coding standards by Jeff Young (Nov 2012)
-!     Sep 2013 J.Young: Increased local variables "modName" and "modFile" name
-!                       lengths from 32 to 64 chars
-!     Dec 2013 D.Wong: Expanded functionality to handle twoway model
-!     Sep 2014 D.Wong: Setup . as the path that contains *.EXT files
-!     Aug 2015 D.Wong: Modified subroutine writeOBJS to put STENEX and PARIO
-!                      in front of GLOBAL_MODULES in the OBJS sequence. In
-!                      this arrangement, all routines in STENEX will stay under
-!                      STENEX and all routines in PARIO will stay under PARIO
-!                      rather than GLOBAL_MODULES
-!     Oct 2015 J.Young: Rework to make macros in the makefile for libs and
-!                       compiler "I" references; get rid of the CVS option.
-!     Jan 2016 D.Wong: Fixed the include path of mpif.h
-!     June 2019 F. Sidi: Removed redundant IOAPI library. Makefile generated 
-!                        consistant with IOAPI library format.
-!     July 2019 F. Sidi: Added netCDF Fortran Library Path. Makefile generated 
-!                        consistent with netCDF library format. 
-!     Nov 2020 D. Wong: moified the code to build Makefile.twoay automatically
-!                       when build_twoway is turned on
-!     jan 2020 D. Wong: indlucded a help message for option -twoway
-!     June 2021 F. Sidi: Restore reading of MPICH string from cfg for mpi libraries 
-!     Jan 2024 D. Wong: modified the code so it can build MPAS-CMAQ or
-!                       WRF-CMAQ coupled models
+!  Module containing config data for model builder
+!  originally written in C by Steve Thorpe
+!  rewritten in Fortran by Steve Howard
+!  redone to meet CMAQ coding standards by Jeff Young (Nov 2012)
+!  increased name lengths from 32 to 64 with new NAME_LEN parameter J.Young (Sep 2013)
+!  Modified subroutine findGlobal to put all STENEX routines under STENEX and all PARIO 
+!  routines under PARIO rather than under GLOBAL_MODULES by D. Wong (Aug 2015)
+!  Added netCDF Fortran Library Path. Makefile generated consistent with 
+!  netCDF library format. (July 2019)
+!  modified the code so it can build MPAS-CMAQ or WRF-CMAQ coupled models by D. Wong (Jan 2024)
 !-------------------------------------------------------------------------------
+      Module ModelCfg
 
-      Program bldmake
+! parameters
+      Integer, Parameter :: REC_LEN   = 2048
+      Integer, Parameter :: FLD_LEN   = 1024
+      Integer, Parameter :: FLN_LEN   =  512
+      Integer, Parameter :: EXT_LEN   =  256
+      Integer, Parameter :: NAME_LEN  =   64
+      Integer, Parameter :: MAX_FLD   =  100
+      Integer, Parameter :: MAX_ICL   =  200
+      Integer, Parameter :: MAX_MOD   =  200
+      Integer, Parameter :: MAX_FILES =  500
 
-      Use ModelCFG
+      Character(1), Parameter :: backslash = '\\'
 
-      Implicit None
+! source file extensions
+      Character(4), Parameter :: extension(5) =
+     &                          (/ '.F  ', '.f  ', '.c  ', '.F90', '.f90' /)
 
-      Character( EXT_LEN ) :: cfgFile   ! config file
-      Integer :: lfn = 11               ! config file unit
-      Integer status
-      Integer n
+      integer, parameter :: offline   = 0
+      integer, parameter :: wrf_cmaq  = 1
+      integer, parameter :: mpas_cmaq = 2
 
-! call Setup routine to process command line arguments
-      Call setup( cfgFile )
+! user derived types for storing CFG data
 
-! open cfgFile
-      Open ( unit=lfn, file=cfgFile, status='old', iostat=status )
-      If ( status .Ne. 0 ) Then
-        Write( *,'(" Open error number:",i5)') status
-        Call error_msg( 'Cannot open FILE [' // Trim(cfgFile) //']' )
-      End If
+      Type file_type
+        Character( FLN_LEN )  :: name              ! file name
+        Character( FLN_LEN )  :: path              ! path name
+        Character( NAME_LEN ) :: mod_name          ! F90 module name
+        Character( FLD_LEN )  :: uses              ! F90 USE names
+        Logical               :: global_module     ! F90 module USEd in other modules
+      End Type file_type
 
-! read CFG file
-      Call readCFG( lfn )
-      Close ( unit=lfn )
+      Type module_type
+        Character( NAME_LEN ) :: name              ! module name
+        Character( NAME_LEN ) :: version           ! repository version
+        Integer               :: nfiles            ! Number of files in module
+        Type( file_type )     :: file( MAX_FILES ) ! module files
+      End Type module_type
 
-! GIT repository
-      Call git_export( status )
+      Type include_type
+        Character( NAME_LEN ) :: name              ! include name
+        Character( FLD_LEN )  :: path              ! include path
+        Character( FLD_LEN )  :: path2             ! include path as macros
+      End Type include_type
 
-! create Makefile
-      if (model_configuration == wrf_cmaq) then
-         Open ( unit=lfn, file='Makefile.twoway', iostat=status )
-      else if (model_configuration == mpas_cmaq) then
-         Open ( unit=lfn, file='Makefile.mpas_cmaq', iostat=status )
-      else
-         Open ( unit=lfn, file='Makefile', iostat=status )
-      end if
-      If ( status .ne. 0 ) Call error_msg( 'Cannot create FILE [Makefile]' )
+! global flags
+      Logical :: verbose
+      Logical :: debug
+      Logical :: checkout
+      Logical :: serial      ! .true. = create Makefile for serial execution
+      Logical :: makefo      ! .true. = only create Makefile
+      Logical :: git_local   ! .true. = do not copy source files to BLD directory
+      Logical, Save :: debug_cctm  ! .true. = execute make with debug option set to true
+      Logical, Save :: isam_cctm  ! .true. = execute make with debug option set to true
+      integer :: model_configuration
 
-      Call makefile( lfn, cfgFile )
+! repository
+      Character( FLN_LEN ) :: repo
 
-      Close (unit=lfn)
+! repository root
+      Character( FLN_LEN ) :: reporoot
 
-! Delete Stray temp.* files
-      Call deletefile( 'temp.*', status )
-! If not makefile only (makefo), Then run the make command to compile
-      If ( .not. makefo ) Then
-        Call RunMake( status )
-      End If
+! mechanism
+      Character( FLN_LEN ) :: mechanism = 'X'
 
-      Stop
-      End Program bldmake
+! current system date
+      Character( 20 ) :: currentDate
+
+! model name
+      Character( FLN_LEN ) :: make_options
+
+! model name
+      Character( 128 )     :: model
+
+! make file search path for source files
+      Character( FLD_LEN ) :: VPATH = ' '
+
+! make file include libraries
+      Character( FLN_LEN ) :: lib_base
+      Character( FLN_LEN ) :: lib_1
+      Character( FLN_LEN ) :: lib_2
+      Character( FLN_LEN ) :: lib_3
+      Logical              :: l_lib_3
+      Logical              :: l_lib_5
+      Character( FLN_LEN ) :: lib_4
+      Character( FLN_LEN ) :: lib_5
+
+
+      Character( FLN_LEN ) :: fstd
+      Character( FLN_LEN ) :: dbg
+      
+! compilers and flags
+      Character( FLN_LEN ) :: f_compiler   ! Fortran compiler
+      Character( FLN_LEN ) :: f_compiler_path ! Fortran compiler path
+      Character( FLN_LEN ) :: f_flags      ! .f, .F
+      Character( FLN_LEN ) :: Fflags       ! .F
+      Character( FLN_LEN ) :: F90flags     ! .F90
+      Character( FLN_LEN ) :: f90_flags    ! .f90, .F90
+
+      Character( FLN_LEN ) :: c_compiler   ! c compiler
+      Character( FLN_LEN ) :: c_compiler_path   ! c compiler path
+      Character( FLN_LEN ) :: c_flags
+
+      Character( FLN_LEN ) :: cpp          ! pre_compiler
+      Character( FLD_LEN ) :: cpp_flags
+
+! linker
+      Character( FLN_LEN ) :: linker
+      Character( FLD_LEN ) :: link_flags
+
+! includes
+      Integer :: n_includes
+      Type( include_type ) :: include( MAX_ICL )
+
+! modules
+      Integer :: n_modules
+      Type( module_type ) :: module( MAX_MOD )
+
+! libraries
+!     Character( FLD_LEN ) :: libraries
+      Character( FLD_LEN ) :: ioapi
+      Character( FLD_LEN ) :: netcdf
+      Character( FLD_LEN ) :: netcdff
+      Character( FLD_LEN ) :: mpich
+
+! library locations
+      Character( FLD_LEN ) :: ioapi_incl_dir
+      Character( FLD_LEN ) :: ioapi_lib_dir
+      Character( FLD_LEN ) :: netcdf_lib_dir
+      Character( FLD_LEN ) :: netcdff_lib_dir
+      Character( FLD_LEN ) :: mpi_lib_dir
+
+! misc module number for local files
+      Integer :: miscMod
+
+      Contains
 
 !-------------------------------------------------------------------------------
-!     Setup routine:  gets input file and run options from command line
+!     Reader routine for cfg file
 !-------------------------------------------------------------------------------
-      Subroutine setup( cfgFile )
-
-      Use ModelCfg
+      Subroutine readCFG( lfn )
 
       Implicit None
 
 ! arguments
-      Character( * ) :: cfgFile
+      Integer lfn
 
 ! functions
-      Integer :: IARGC
+      Integer getNumberOfFields
 
 ! local variables
       Integer :: status
-      Integer :: nargs
-      Integer :: n
-      Character( NAME_LEN ) :: argv
-
-! date and time variables
-      Character( 8 )  :: cdate
-      Character( 10 ) :: ctime
-      Character( 5 )  :: czone
-      Integer         :: dateValues( 8 )
-
-! set defaults
-      verbose   = .False.
-      serial    = .False.
-      debug     = .False.
-      debug_cctm= .False.
-      isam_cctm = .False.
-      checkout  = .False.
-      makefo    = .False.
-!     twoway    = .False.
-      git_local = .False.
-      repo      = ' '
-      reporoot  = ' '
-
-! check number of arguments on command line
-      nargs = IARGC()  ! non-standard compiler extension returns the number of arguments
-      If ( nargs .Eq. 0 ) Then
-        Call help_msg('No arguments on command line')
-        Stop
-      End If
-
-! get last argument (the bldit-created config file) and write to cfgFile
-      Call GETARG( nargs, cfgFile )  ! non-standard compiler extension returns argument
-                                     ! specified - the last argumet in this case
-      If ( cfgFile( 1:1 ) .Eq. '-' ) Then   ! config file not the last argument
-        Call ucase( cfgFile )
-
-        If ( cfgFile .Eq. '-HELP' ) Then
-          Call help_msg(' ')
-          Call cfgHelp( ); Stop
-        End If
-
-        Call help_msg('Invalid configuration file argument:' // Trim( cfgFile ) )
-        Stop
-      End If
-
- !    write( *,* ) "cfg: ", cfgfile
- !    write( *,* ) "nargs: ", nargs
-
-! check for run options
-      Do n = 1, nargs-1
-        Call GETARG( n, argv )
-
- !      write( *,* ) "n, argv: ", n, argv
-
-        If ( argv( 1:1 ) .Ne. '-' ) Then
-          Call help_msg('Invalid arguments on command line:' // Trim( argv ) )
-          Stop
-        End If
-
-        Call ucase( argv )
-
-        If ( argv .Eq. '-HELP' ) Then
-          Call help_msg('Help option:' // Trim( argv ) )
-          Call cfgHelp( ); Stop
-        End If
-
-        If ( argv .Eq. '-MAKEFO' ) Then     ! Make file only
-          makefo = .True.; Cycle
-        End If
-
-        If ( argv .Eq. '-SERIAL' ) Then     ! compile for serial execution
-          serial = .True.; Cycle
-        End If
-
-        model_configuration = offline
-        If ( argv .Eq. '-TWOWAY' ) Then     ! WRF-CMAQ coupled model
-           If ( .Not. serial ) Then
-              model_configuration = wrf_cmaq; Cycle
-           Else
-              stop ' WRF-CMAQ not available for Serial execution'
-           End If
-        End If
-
-        If ( argv .Eq. '-MPASCMAQ' ) Then     ! MPAS-CMAQ coupled model
-           If ( .Not. serial ) Then
-              model_configuration = mpas_cmaq; Cycle
-           Else
-              stop ' MPAS-CMAQ not available for Serial execution'
-           End If
-        End If
-
-        If ( argv .Eq. '-GIT_LOCAL' ) Then  ! do not copy source files to BLD directory
-          git_local = .True.; Cycle
-        End If
-
-        If ( argv .Eq. '-DEBUG' ) Then
-          debug = .True.; Cycle
-        End If
-
-        If ( argv .Eq. '-DEBUG_CCTM' ) Then
-          debug_cctm = .True.; Cycle
-        End If
-
-        If ( argv .Eq. '-ISAM_CCTM' ) Then
-          isam_cctm = .True.; Cycle
-        End If
-
-        If ( argv .Eq. '-VERBOSE' ) Then
-          verbose = .True.; Cycle
-        End If
-
-        Call help_msg( 'Invalid arguments [' // Trim(argv) // '] on command line' )
-
-      End Do
-
-! If REPOROOT is defined, use it, Else set to current directory
-      Call GETENV( 'REPOROOT', reporoot )
-      If ( Len_Trim( reporoot ) .Eq. 0 ) Then
-        Call PWD( reporoot, status )
-        If ( status.ne.0 ) reporoot = './'
-      End If
-      If ( debug .or. verbose ) Then
-        Write( *,'(''REPOROOT set to:'',a,/)') Trim( reporoot )
-      End If
-
-! Get system date and time
-      Call date_and_time( cdate, ctime, czone, dateValues )
-      Write( currentDate, '(i2.2,"/",i2.2,"/",2i4.2,":",i2.2,":",i2.2)' )
-     &   dateValues( 2 ), dateValues( 3 ), dateValues( 1 ),
-     &   dateValues( 5 ), dateValues( 6 ), dateValues( 7 )
-
-      Return
-      End Subroutine setup
-
-!-------------------------------------------------------------------------------
-!     Help message:  Prints command line format and options and stops run
-!-------------------------------------------------------------------------------
-      Subroutine help_msg( msg )
-
-      Implicit None
-
-! arguments
-      Character(*) msg
-
-      Write( *,'(/,a)' ) Trim( msg )
-
-      Write( *,'(/"Usage: bldmake [-<option>...] filename")' )
-
-      Write( *,'(/"where <option> is one of the following:")' )
-      Write( *,'("  -verbose    Echo actions")' )
-      Write( *,'("  -debug      Echo all actions")' )
-      Write( *,'("  -serial     Make for serial execution")' )
-      Write( *,'("  -makefo     Creates Makefile without building")' )
-      Write( *,'("  -git_local  Does NOT copy source files to BLD directory")' )
-      Write( *,'("  -help       Displays help screen")' )
-      Write( *,'("  -debug_cctm Execute make with DEBUG option set to TRUE")' )
-      Write( *,'("  -isam_cctm  Execute make with ISAM option set to TRUE")' )
-      Write( *,'("  -twoway     Creates Makefile.twoway for coupled model purposes")' )
-      Write( *,'("  -mpascmaq   Creates Makefile.mpascmaq for MPAS-CMAQ coupled model purposes")' )
-      Write( *,'(//)' )
-
-      End Subroutine help_msg
-
-!-------------------------------------------------------------------------------
-!     Error:  Prints error string and stops run
-!-------------------------------------------------------------------------------
-      Subroutine error_msg( msg )
-
-      Implicit None
-
-! arguments
-      Character( * ) :: msg
-
-      Write( *,'(/"*** Program terminated on Error ***"/)' )
-      Write( *,'(5x,a//)' ) Trim( msg )
-
-      Stop
-      End Subroutine error_msg
-
-!-------------------------------------------------------------------------------
-!     Makefile routine: creates Makefile from CFG data
-!-------------------------------------------------------------------------------
-      Subroutine makefile( lfn, cfgFile )
-
-      Use ModelCfg
-
-      Implicit None
-
-! arguments
-      Integer lfn
-      Character( * ) cfgFile
-
-      If ( verbose ) Then
-        Write( *,'(/"Generating Makefile"/)' )
-      End If
-
-! print header lines
-      if ( model_configuration == wrf_cmaq) then
-         write( lfn, *) 'IOAPI_PATH = $(IOAPI)/$(LIOAPI)'
-         write( lfn, *) 'IOAPI_INC_PATH = $(IOAPI)/ioapi/fixed_src'
-         write( lfn, *)
-         if ( Index( f_flags, '-Mfixed') > 0) then
-            write( lfn, *) 'EXTEND_FLAG = -Mextend'
-         else if ( Index( f_flags, '-ffixed-form') > 0) then
-            write( lfn, *) 'EXTEND_FLAG = -ffixed-line-length-132'
-         else if ( Index( f_flags, '-fixed') > 0) then
-            write( lfn, *) 'EXTEND_FLAG = -132'
-         end if
-         write( lfn, *)
-         write( lfn, *) 'WRF_MODULE = -I ../frame \'
-         write( lfn, *) '             -I ../share \'
-         write( lfn, *) '             -I ../phys  \'
-         write( lfn, *) '             -I ../main  \'
-         write( lfn, *) '             -I ../dyn_em  \'
-         write( lfn, *) '             -I ../external/esmf_time_f90'
-         write( lfn, *)
-         write( lfn, *) '#   Compiler flags'
-         write( lfn, *) 'add_flags  = -fno-alias -mp1 -fp-model source -ftz '
-         write( lfn, *) 'f_FLAGS    = $(add_flags) $(FORMAT_FIXED) $(EXTEND_FLAG) \'
-         write( lfn, *) '             $(FCOPTIM) -I $(IOAPI_PATH) -I $(IOAPI_INC_PATH) $(WRF_MODULE) -I.'
-         write( lfn, *) 'F_FLAGS    = $(add_flags) $(FORMAT_FIXED) $(EXTEND_FLAG) \'
-         write( lfn, *) '             $(FCOPTIM) -I $(IOAPI_PATH) -I $(IOAPI_INC_PATH) $(WRF_MODULE) -I.'
-         write( lfn, *) 'F90_FLAGS  = -c $(add_flags) $(FORMAT_FREE) $(FCOPTIM) \'
-         write( lfn, *) '             -I $(IOAPI_PATH) -I $(IOAPI_INC_PATH) $(WRF_MODULE) -I.'
-         write( lfn, *) 'f90_FLAGS  = -c $(add_flags) $(FORMAT_FREE) $(FCOPTIM) \'
-         write( lfn, *) '             -I $(IOAPI_PATH) -I $(IOAPI_INC_PATH) $(WRF_MODULE) -I.'
-         write( lfn, *) 'C_FLAGS    = -O2  -DFLDMN -I /usr/include'
-         write( lfn, *)
-      else if ( model_configuration == mpas_cmaq) then
-         write( lfn, *) 'all: cmaq'
-         write( lfn, *)
-         write( lfn, *) 'include_path = $(FCINCLUDES) \'
-         write( lfn, *) '               -I../../framework \'
-         write( lfn, *) '               -I../../operators \'
-         write( lfn, *) '               -I../physics \'
-         write( lfn, *) '               -I../physics/physics_wrf \'
-         write( lfn, *) '               -I../../external/esmf_time_f90 \'
-         write( lfn, *) '               -I.'
-         write( lfn, *)
-
-         Write( lfn, '( " FSTD = ",a)' ) Trim( fstd )
-         Write( lfn, '( " DBG  = ",a)' ) Trim( dbg )
-
-         If( debug_cctm )Then
-            Write( lfn, '(/" ifndef debug")')
-            Write( lfn, '( "   debug = true")')
-            Write( lfn, '( " endif")')
-         End If
-
-         Write( lfn, '(/" ifneq (,$(filter $(debug), TRUE true True T ))")')
-         Write( lfn, '( "     DEBUG = TRUE")' )
-         Write( lfn, '( " endif")' )
-         
-         Write( lfn, '(/" ifneq (,$(filter $(DEBUG), TRUE true ))")')
-         Write( lfn, '( "     f_FLAGS   = ",a)' ) Trim( f_flags ) // " $(DBG) $(include_path)"
-         Write( lfn, '( "     f90_FLAGS = ",a)' ) Trim( f90_flags ) // " $(DBG) $(include_path)"
-
-         Write( lfn, '( " else")' )
-         Write( lfn, '( "     f_FLAGS   = ",a)' ) Trim( f_flags ) // " $(FSTD) $(include_path)"
-         Write( lfn, '( "     f90_FLAGS = ",a)' ) Trim( f90_flags ) // " $(FSTD) $(include_path)"
-
-         Write( lfn, '( " endif")' )
-
-         Write( lfn, '(/" F_FLAGS   = $(f_FLAGS)")' )
-         Write( lfn, '( " F90_FLAGS = $(f90_FLAGS)")' )
-
-         If ( serial ) Then
-            Write( lfn, '( " C_FLAGS   = ",a)' ) Trim( c_flags ) // "-I."
-         Else
-            Write( lfn, '( " C_FLAGS   = ",a)' ) Trim( c_flags ) // "$(LIB)/mpi/include -I."
-         End If
-
-         If ( verbose ) Then
-           Write( *, '("  Compilers defined")' )
-         End If
-
-         Write( lfn, '(/" LINKER     = ",a)' ) Trim( linker )
-         Write( lfn, '( " LINK_FLAGS = ",a)' ) Trim( link_flags )
-         write( lfn, *)
-      else
-         If ( serial ) Then
-            Write( lfn, '("#   Makefile generated for serial execution using program bldmake")' )
-         Else
-            Write( lfn, '("#   Makefile generated for parallel execution using program bldmake")' )
-         End If
-         Write( lfn, '("#")' )
-         Write( lfn, '("#   Generation date [",a,"]")' )      Trim( currentDate )
-         Write( lfn, '("#   Configuration file [",a,"]")' )   Trim( cfgFile )
-         Write( lfn, '("#   Using GIT repository [",a,"]")' ) Trim( repo )
-         If ( Trim( mechanism ) .Ne. 'X' )
-     &      Write( lfn, '("#   With mechanism [",a,"]")' )    Trim( mechanism )
-
-         ! Document Explicit Compiler Execution Paths if not given explicitly
-         If( Trim( f_compiler ) .Ne. Trim( f_compiler_path ) 
-     &        .Or.  Trim( c_compiler ) .Ne. Trim( c_compiler_path ) )Then
-            Write( lfn, '("#   Full Compiler Paths when Makefile was Built:")' ) 
-            Write( lfn, '("#       FC = ",a)' ) Trim( f_compiler_path )
-            Write( lfn, '("#       CC = ",a)' ) Trim( c_compiler_path )
-         End If 
-
-         ! Document Explicit Library Paths
-         Call GETENV( 'IOAPI_INCL_DIR', ioapi_incl_dir )
-         Call GETENV( 'IOAPI_LIB_DIR',  ioapi_lib_dir )
-         Call GETENV( 'NETCDF_LIB_DIR', netcdf_lib_dir )
-         Call GETENV( 'NETCDFF_LIB_DIR', netcdff_lib_dir )
-         Call GETENV( 'MPI_LIB_DIR',    mpi_lib_dir )
-         Write( lfn, '("#   Library Paths:")' ) 
-         Write( lfn, '("#      $(LIB)/ioapi/include_files -> ",a)' ) Trim( ioapi_incl_dir )
-         Write( lfn, '("#      $(LIB)/ioapi/lib -> ",a)' ) Trim( ioapi_lib_dir )
-         Write( lfn, '("#      $(LIB)/mpi -> ",a)' ) Trim( mpi_lib_dir )
-         Write( lfn, '("#      $(LIB)/netcdf -> ",a)' ) Trim( netcdf_lib_dir )
-         Write( lfn, '("#      $(LIB)/netcdff -> ",a)' ) Trim( netcdff_lib_dir )
-         Write( lfn, '("#",/,"#   Command-Line Options:      ")' ) 
-      
-         If( debug_cctm )Then
-            Write( lfn, '("#      DEBUG = FALSE or false -- turn off debug flags ")' )
-            Write( lfn, '("#  OR  debug = false or FALSE -- turn off debug flags ")' )
-            Write( lfn, '("#  Can set either variable by using the setenv command to")' )
-            Write( lfn, '("#  turn off debugging session with multiple compilations")' )
-         Else
-            Write( lfn, '("#      DEBUG = TRUE or true -- turn on debug flags ")' ) 
-            Write( lfn, '("#  OR  debug = true or TRUE -- turn on debug flags ")' ) 
-            Write( lfn, '("#  Can set either variable by using the setenv command for")' ) 
-            Write( lfn, '("#  a debugging session with multiple compilations")' ) 
-         End if
-         Write( lfn, '("#")' ) 
-         Write( lfn, '("#------------------------------------------------- ")' ) 
-
-         ! Begin Makefile Commands
-         Write( lfn, '(/" EXEC = ",a)' ) Trim( model )
-
-         Write( lfn, '(/" FC = ",a)' ) Trim( f_compiler )
-         Write( lfn, '( " CC = ",a)' ) Trim( c_compiler )
-
-         Write( lfn, '(/" LIB = ",a)' ) Trim( lib_base )
-         Write( lfn, '( " include_path = -I $(LIB)/",a,1x,a)' ) Trim( lib_1 ), backslash 
-         If ( l_lib_5) Then
-            Write( lfn, '( "                -I $(LIB)/",a,1x,a)' ) Trim( lib_2 ), backslash 
-            Write( lfn, '( "                -I $(LIB)/",a,1x,a)' ) Trim( lib_3 ), backslash
-            Write( lfn, '( "                -I $(LIB)/",a)' )      Trim( lib_5 )
-         Else if ( l_lib_3 ) Then
-            Write( lfn, '( "                -I $(LIB)/",a,1x,a)' ) Trim( lib_2 ), backslash 
-            Write( lfn, '( "                -I $(LIB)/",a)' )      Trim( lib_3 )
-         Else
-            Write( lfn, '( "                -I $(LIB)/",a,1x,a)' ) Trim( lib_2 )
-         End If
-
-         Write( lfn, '(/" WARN = ")' )
-         Write( lfn, '( " FSTD = ",a)' ) Trim( fstd )
-         Write( lfn, '( " DBG  = ",a)' ) Trim( dbg )
-
-         If( debug_cctm )Then
-            Write( lfn, '(/" ifndef debug")')
-            Write( lfn, '( "   debug = true")')
-            Write( lfn, '( " endif")')
-         End If
-
-         Write( lfn, '(/" ifneq (,$(filter $(debug), TRUE true True T ))")')
-         Write( lfn, '( "     DEBUG = TRUE")' )
-         Write( lfn, '( " endif")' )
-         
-         Write( lfn, '(/" ifneq (,$(filter $(DEBUG), TRUE true ))")')
-         Write( lfn, '( "     f_FLAGS   = ",a)' ) Trim( f_flags ) // " $(DBG) $(include_path)"
-         Write( lfn, '( "     f90_FLAGS = ",a)' ) Trim( f90_flags ) // " $(DBG) $(include_path)"
-
-         Write( lfn, '( " else")' )
-         Write( lfn, '( "     f_FLAGS   = ",a)' ) Trim( f_flags ) // " $(FSTD) $(include_path)"
-         Write( lfn, '( "     f90_FLAGS = ",a)' ) Trim( f90_flags ) // " $(FSTD) $(include_path)"
-
-         Write( lfn, '( " endif")' )
-
-         Write( lfn, '(/" F_FLAGS   = $(f_FLAGS)")' )
-         Write( lfn, '( " F90_FLAGS = $(f90_FLAGS)")' )
-
-         If ( serial ) Then
-            Write( lfn, '( " C_FLAGS   = ",a)' ) Trim( c_flags ) // "-I."
-         Else
-            Write( lfn, '( " C_FLAGS   = ",a)' ) Trim( c_flags ) // "$(LIB)/mpi/include -I."
-         End If
-
-         If ( verbose ) Then
-           Write( *, '("  Compilers defined")' )
-         End If
-
-         Write( lfn, '(/" LINKER     = ",a)' ) Trim( linker )
-         Write( lfn, '( " LINK_FLAGS = ",a)' ) Trim( link_flags )
-
-         If ( Len_Trim( reporoot ) .Gt. 0 ) Then
-           Write( lfn, '(/" REPOROOT = ",a)' ) Trim( reporoot )
-         End If
-
-         If ( Len_Trim( VPATH ) .Gt. 0 ) Then
-           Call writeVPATH( lfn )
-         End If
-      end if
-
-      Call writeCPP( lfn )
-
-      if ( model_configuration == offline) then
-         If ( verbose ) Then
-           Write( *, '("  CPP Flags defined")' )
-         End If
-
-         Write( lfn, '(/" IOAPI  = -L$(LIB)/",a,1x,a)' ) Trim( lib_4 ), Trim( ioapi )
-         Write( lfn, '( " NETCDF = -L$(LIB)/",a,1x,a, " -L$(LIB)/",a,1x,a)' ) 
-     &     "netcdff/lib", Trim( netcdff ), "netcdf/lib", Trim(netcdf)
-      
-         If ( serial ) Then
-            Write( lfn, '( " LIBRARIES = $(IOAPI) $(NETCDF)")' )
-         Else
-!            Write( lfn, '( " MPICH  = -L$(LIB)/",a,1x,a)' ) "mpich/lib", Trim( mpich )
-            Write( lfn, '( " MPICH  = -L$(LIB)/",a,1x,a)' ) "mpi/lib", Trim( mpich )
-            Write( lfn, '( " LIBRARIES = $(IOAPI) $(NETCDF) $(MPICH)")' )
-         End If
-
-!        Call writeLIB( lfn )
-         If ( verbose ) Then
-           Write( *, '("  Libraries defined")' )
-         End If
-      end if
-
-      Call writeINC( lfn )
-      If ( verbose ) Then
-        Write( *, '("  Includes defined")' )
-      End If
-
-      Call writeOBJS( lfn )
-      If ( verbose ) Then
-        Write( *, '("  Objects defined")' )
-      End If
-
-      Call writeRules( lfn )
-      If ( verbose ) Then
-        Write( *, '("  Make rules defined")' )
-      End If
-
-      Call writeDEP( lfn )
-      If ( verbose ) Then
-        Write( *, '("  USE/MODULE dependencies defined")' )
-      End If
-
-      Write( *, '(/"Makefile generated")' )
-
-      Return
-      End Subroutine makefile
-
-!-------------------------------------------------------------------------------
-!     WriteVPATH routine:  Writes each directory on its own line
-!-------------------------------------------------------------------------------
-      Subroutine writeVPATH( lfn )
-
-      Use ModelCFG
-
-      Implicit None
-
-! arguments
-      Integer lfn
-
-! functions
-      Integer getFieldCount
-
-! local variables
-      Integer nfields
-      Integer n
-      Character( EXT_LEN ) field
-
-      Write( lfn, '(/,"#   Search PATH for source files")' )
-
-      nfields = getFieldCount( VPATH, ':' )
-
-      Call getField( VPATH, ':', 1, field )
-      Write( lfn, '(" VPATH = ",a,":",$)' ) Trim( field )
-
-! print each field at a time
-      Do n = 2, nfields
-        Call getField( VPATH, ':', n, field )
-        If ( Len_Trim(field) .Gt. 0 )
-     &     Write( lfn, '(1x,a,/,2x,a,":",$)' ) backslash, Trim( field )
-      End Do
-
-      Write( lfn, '(1x)' )
-
-      Return
-      End Subroutine writeVPATH
-
-!-------------------------------------------------------------------------------
-!     WriteCPP routine:  Writes each '-D' on its own line
-!-------------------------------------------------------------------------------
-      Subroutine writeCPP( lfn )
-
-      Use ModelCFG
-
-      Implicit None
-
-! arguments
-      Integer lfn
-
-! functions
-      Integer getFieldCount
-
-! local variables
-      Integer nfields
-      Integer n
-      Character( EXT_LEN ) :: field
-
-      if (model_configuration == offline) then
-         Write( lfn, '(/" CPP = "a)' ) Trim( cpp )
-      end if
-
-      nfields = getFieldCount( cpp_flags, ' ' )
-
-      If ( nfields .Le. 1 ) Then
-        Write( lfn, '(" cpp_flags = "a)' ) Trim( cpp_flags )
-      Else
-
-        Write( lfn, '(" cpp_flags =",$)')
-
-        if (model_configuration == wrf_cmaq) then
-           Write( lfn, '(1x,a,/,2x,a,$)' ) backslash, '-Dtwoway'
-        end if
-
-        if (model_configuration == mpas_cmaq) then
-           Write( lfn, '(1x,a,/,2x,a,$)' ) backslash, '-Dmpas'
-        end if
-
-        ! print each field at a time
-        Do n = 1, nfields
-          Call getField( cpp_flags, ' ', n, field )
-          Write( lfn, '(1x,a,/,2x,a,$)' ) backslash, Trim( field )
-        End Do
-        Write( lfn, '(1x)' )
-
-      End If
-
-      If( isam_cctm )Then
-         Write( lfn, '(/" ifndef isam")')
-         Write( lfn, '( "   isam = true")')
-         Write( lfn, '( " endif")')
-      End If
-
-      Write( lfn, '(/" ifneq (,$(filter $(isam), TRUE true True T ))")')
-      Write( lfn, '( "     CPP_FLAGS   = -Disam $(cpp_flags)" )' ) 
-      Write( lfn, '( " else")' )
-      Write( lfn, '( "     CPP_FLAGS   = $(cpp_flags)" )' ) 
-      Write( lfn, '( " endif")' )
-
-      Return
-      End Subroutine writeCPP
-
-!-------------------------------------------------------------------------------
-!     WriteLIB routine:  Writes libraries line to Makefile
-!-------------------------------------------------------------------------------
-      Subroutine writeLIB( lfn )
-
-      Use ModelCFG
-
-      Implicit None
-
-! arguments
-      Integer lfn
-
-! functions
-      Integer getFieldCount
-
-! local variables
-      Integer nfields
-      Integer n
-      Integer pos
-      Character( EXT_LEN ) :: field
-      Character( EXT_LEN ) :: librec
-      Character( EXT_LEN ) :: libname
-      Character( EXT_LEN ) :: libs
-
-!     Write( lfn, '(/,"#   Library paths")' )
-      Write( lfn, '(1x)' )
-
-   !  nfields = getFieldCount( libraries, ' ' )
-
-      If ( nfields .Le. 1 ) Then
-   !    Write( lfn, '("LIBRARIES  = ",a)' ) Trim( libraries )
-        Return
-      End If
-
-      libs = 'LIBRARIES ='
-
-! parse library fields
-      librec = ' '
-      libname = ' '
-      Do n = 1, nfields
-   !    Call getField( libraries, ' ', n, field )
-
-        If ( n .Gt. 1 .And. field(1:2) .Eq. '-L' ) Then
-          If ( libname .Eq. ' ' ) Write( libname, '(''LIB'',i2.2)' ) n/2
-
-          Write( lfn, '(a)' ) Trim( libname ) // ' = ' // Trim( librec )
-          libs = Trim( libs ) // ' $(' // Trim( libname ) // ')'
-          librec = ' '
-          libname = ' '
-        End If
-
-        librec = Trim( librec ) // ' ' // Trim( field )
-
-        pos = Index( librec, '-l' )
-        If ( libname .Eq. ' ' .And. pos .Gt. 0 ) Then
-           libname = librec( pos+2: )
-           Call ucase( libname )
-        End If
-
-      End Do
-
-      If ( libname .Eq. ' ' ) Write( libname, '("LIB",i2.2)' ) n/2
-      Write( lfn, '(a)' ) Trim( libname ) // ' = ' // Trim( librec )
-      libs = Trim( libs ) // ' $(' // Trim( libname ) // ')'
-
-  !   Write( lfn, '(/,''#   Libraries'')' )
-      Write( lfn, '(/,a)' ) Trim( libs )
-
-      Return
-      End Subroutine writeLIB
-
-!-------------------------------------------------------------------------------
-!     WriteINC routine:  Writes include lines to Makefile
-!-------------------------------------------------------------------------------
-      Subroutine writeINC( lfn )
-
-      Use ModelCFG
-
-      Implicit None
-
-! arguments
-      Integer lfn
-
-! functions
-      Integer getNumberOfFields
-
-! parameters
-      Integer, Parameter :: n_Mac = 2
-      Integer            :: pathInd( n_Mac ) = (/ 2, 1 /)
-      Integer, Parameter :: n_Inc = 8
-      Integer, Parameter :: pathMap( n_Inc ) = (/ 1, 1, 1, 1, 3, 2, 2, 3 /)
-
-! local variables
-      Integer i, j, n
-      Integer Map
-      Integer pos, pos2
-      Integer n_M
-      Character( 8 ) :: pathMacro( n_Mac ) =
-     &                         (/'BASE_INC',
-     &                           'PA_INC  '/)
-      Character( EXT_LEN ) :: pathChk( n_Mac ) =
-     &                         (/'SUBST_PE_COMM ',
-     &                           'SUBST_PACTL_ID'/)
-      Character( EXT_LEN ) :: pathStr( n_Mac )
-      Logical              :: hasPaths
-
-      Character( EXT_LEN ) :: path
-      Integer :: adjustment         ! for the WRF-CMAQ model
-
-      If ( n_includes .Eq. 0 ) Return
-
-      pathStr = ' '
-      hasPaths = .False.
-
-      if ((model_configuration == wrf_cmaq) .or. 
-     &    (model_configuration == mpas_cmaq)) then
-        n_M = n_Mac - 1
-
-! find path strings
-        Do n = 1, n_includes
-          Do i = 1, n_M
-            If ( include( n )%name .Eq. pathChk( i ) ) Then
-              path = include( n )%path
-              If ( pathInd( i ) .Gt. 1 ) Then
-                adjustment = 1
-              Else
-                adjustment = 0
-              End If
-              Do j = 1, pathInd( i ) - adjustment
-                pos = Index( path, '/', .True.)
-                If ( pos .Le. 0 ) Exit
-                path = path( 1:pos-1 )
-              End Do
-              pathStr( i ) = path
-              hasPaths = .True.
-            End If
-          End Do   ! n_Mac loop
-        End Do   ! n_includes loop
-
-        If ( hasPaths ) Then
-          Write( lfn, '(1x)' )
-          Do i = 1, n_Mac
-            If ( pathStr( i ) .Ne. ' ' ) Then
-!             Write( lfn, '(a," = ",a)' ) Trim( pathMacro( i ) ), '.'
-              Write( lfn, '(a," = ",a)' ) pathMacro( i ), '.'
-            End If
-          End Do
-        End If
-
-      Else
-        If ( serial ) Then
-           n_M = n_Mac - 1
-        Else
-           n_M = n_Mac
-        End If
-
-! find path strings
-        Do n = 1, n_includes
-          Do i = 1, n_M
-  !       write( *,* ) "%name, chk: ", n, i, trim( include( n )%name ), ' ', trim( pathChk( i ) )
-            If ( include( n )%name .Eq. pathChk( i ) ) Then
-              path = include( n )%path
-              pos = Index( path, '/', .True.) ! find char index of last "/" in "path"
-  !           write( *,* ) " path, pos: ", n, i, trim( path ), pos
-              If ( pos .Le. 0 ) Exit
-              path = path( 1:pos-1 )
-              pathStr( i ) = path
-              hasPaths = .True.
-            End If
-          End Do  ! n_Mac loop
-        End Do  ! n_includes loop
-
-        If ( hasPaths ) Then
-          Write( lfn, '(1x)' )
-          Do i = 1, n_M
-            If ( pathStr( i ) .Ne. ' ' ) Then
-              Write( lfn, '(1x,a," = ",a)' ) pathMacro( i ), Trim( pathStr( i ) )
-            End If
-          End Do
-        End If
-
-      End If
-
-! write include lines
-      Write( lfn, '(/" INCLUDES = ",$)' )
-
-!++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-!  include(n)%name  include(n)%path
-!  SUBST_PE_COMM = ./PE_COMM.EXT             <- BASE_INC
-!  SUBST_FILES_ID = ./FILES_CTM.EXT          <- BASE_INC
-!  SUBST_EMISPRM = ./EMISPRM.EXT             <- BASE_INC
-!  SUBST_PACTL_ID = ./PA_CTL.EXT             <- PA_INC
-!  SUBST_PACMN_ID = ./PA_CMN.EXT             <- PA_INC
-!  SUBST_PADAT_ID = ./PA_DAT.EXT             <- PA_INC
-!++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-
-      Do n = 1, n_includes
-        path = include( n )%path
-        Map = pathMap( n )
-
-        Do i = 1, Size( pathMacro )
-          pos = Index( path, Trim( pathStr( i ) ) )
-          If ( pos .Gt. 0 .And. pathStr( i ) .Ne. ' ' ) Then
-            pos2 = pos + Len_Trim( pathStr( i ) )
-            If ( pos .Eq. 1 ) Then
-              if (((model_configuration == wrf_cmaq) .or. 
-     &             (model_configuration == mpas_cmaq)) .and. 
-     &            (pathMacro(Map) == 'MPI_INC')) then
-                 path = path( 3: )
-              else
-                 path = '$(' // Trim( pathMacro( Map ) ) // ')' // path( pos2: )
-              end if
-              Exit
-            Else
-              If (( model_configuration == wrf_cmaq ) .or.
-     &            ( model_configuration == mpas_cmaq )) Then
-                path = path( 1:pos-1 ) // '$('
-     &                                 // Trim( pathMacro( i ) ) // ')'
-              Else
-                path = path( 1:pos-1 ) // '$('
-     &                               // Trim( pathMacro( Map ) ) // ')' // path( pos2: )
-              End If
-            End If
-          End If
-        End Do
-
-!!! BUT IF pathStr(i) is NOT unique for i = 1, 3, then path gets overwritten.
-!!! The algorithm assumes different pathStr's for diff i's.
-!!! For CopySrc option, pathStr(1) = pathStr(3) = '.'
-
-        Write( lfn, '(1x,a,/,''  -D'',a,''='',a,''"'',a,a,''"'',$)' ) backslash,
-     &         Trim( include( n )%name ), backslash, Trim( path ), backslash
-
-! define include(n)%path2 to path with macro subsitutions
-        include( n )%path2 = path
-
-      End Do
-
-      Write( lfn,'(1x)' )
-
-      Return
-      End Subroutine writeINC
-
-!-------------------------------------------------------------------------------
-!     WriteOBJS routine:  Writes objects files by modules to Makefile
-!-------------------------------------------------------------------------------
-      Subroutine writeOBJS( lfn )
-
-      Use ModelCFG
-
-      Implicit None
-
-! arguments
-      Integer lfn
-
-! functions
-      Integer getNumberOfFields
-
-! local variables
-      Integer :: nfiles
-      Integer :: nfields
-      Integer :: n
-      Integer :: i, j, k
-      Integer :: pos
-      Character( FLD_LEN ) :: filename( MAX_FILES )
-      Character( FLD_LEN ) :: modname
-      Character( FLD_LEN ) :: modname1
-      Character( FLD_LEN ) :: modname2
-      Character( FLD_LEN ) :: obj
-      Character( FLD_LEN ) :: objStr = ' '
-      Character( FLD_LEN ) :: tobjStr = ' '
-
-! get list of all global modules
-                                  ! global
-      Call orderfiles( module(1), .True., nfiles, filename )
-      modname = 'GLOBAL_MODULES'
-
-      If ( nfiles .Gt. 0 ) Then
-        tobjStr = Trim( modname )
-        Write( lfn, '(//a," =",$)' ) Trim( tobjStr )
-        Do i = 1, nfiles
-          pos = Index( filename(i), '.' )
-          If ( pos .Le. 0 ) Cycle
-          if ((model_configuration == wrf_cmaq) .and. filename(i)(1:21) == 'complex_number_module') then
-             obj = ''
-          else
-             obj = filename(i)(1:pos) // 'o'
-          end if
-          Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
-        End Do
-      End If
-
-! The $(GLOBAL_MODULES) macro has to follow the $(STENEX) macro if serial, and the
-! $(PARIO) macro, if parallel.
-! assumes cfg module order for CCTM is:
-!  -parallel-      -serial-
-!   STENEX (se)     STENEX (noop)
-!   PARIO           driver or other (If PARIO does not follow STENEX: assume serial CCTM)
-
-      modname1 = module(1)%name; Call ucase( modname1 )
-      modname2 = module(2)%name; Call ucase( modname2 )
-      
-      If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Eq. 'PARIO' ) Then
-        Do n = 1, n_modules
-          Call orderfiles( module(n), .False., nfiles, filename )
-          If ( nfiles .Gt. 0 ) Then
-            modname = module(n)%name
-            Call ucase( modname )
-            Write( lfn, '(//a," =",$)' ) Trim( modname )
-            objStr = Trim( objStr ) // ' $(' // Trim( modname ) // ')'
-            If ( n .Eq. 2 ) Then
-            objStr = Trim( objStr ) // ' $(' // Trim( tobjStr ) // ')'
-            End If
-
-            Do i = 1, nfiles
-              pos = Index( filename(i), '.' )
-              If ( pos .Le. 0 ) Cycle
-              obj = filename(i)(1:pos) // 'o'
-              Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
-            End Do
-
-          End If
-        End Do
-
-      Else If ( Trim( modname1 ) .Eq. 'STENEX' .And. Trim( modname2 ) .Ne. 'PARIO' ) Then
-        Do n = 1, n_modules
-          Call orderfiles( module(n), .False., nfiles, filename )
-          If ( nfiles .Gt. 0 ) Then
-            modname = module(n)%name
-            Call ucase( modname )
-            Write( lfn, '(//a," =",$)' ) Trim( modname )
-            objStr = Trim( objStr ) // ' $(' // Trim( modname ) // ')'
-            If ( n .Eq. 1 ) Then
-              objStr = Trim( objStr ) // ' $(' // Trim( tobjStr ) // ')'
-            End If
-
-            ! this block of code remove certain files that are not
-            ! needed in the MPAS-CMAQ coupled model, in specific MODULE
-            if (model_configuration == mpas_cmaq) then
-               if ((trim(modname) == 'PAR') .or.
-     &             (trim(modname) == 'DRIVER') .or.
-     &             (trim(modname) == 'HADV')) then
-                  j = 0
-                  do i = 1, nfiles
-                     if ((trim(filename(i)) .ne. 'distr_env.c') .and.
-     &                   (trim(filename(i)) .ne. 'hcontvel.F') .and.
-     &                   (trim(filename(i)) .ne. 'rdbcon.F') .and.
-     &                   (trim(filename(i)) .ne. 'x_ppm.F') .and.
-     &                   (trim(filename(i)) .ne. 'y_ppm.F') .and.
-     &                   (trim(filename(i)) .ne. 'advstep.F') .and.
-     &                   (trim(filename(i)) .ne. 'cmaq_main.F')) then
-                        j = j + 1
-                        filename(j) = filename(i)
-                     end if
-                  end do
-                  nfiles = j
-               end if
-            end if
-
-            Do i = 1, nfiles
-              pos = Index( filename(i), '.' )
-              If ( pos .Le. 0 ) Cycle
-              obj = filename(i)(1:pos) // 'o'
-              Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
-            End Do
-
-          End If
-        End Do
-
-      Else If ( Trim( modname1 ) .Ne. 'STENEX' .And. Trim( modname2 ) .Ne. 'PARIO' ) Then
-        Do n = 1, n_modules
-          Call orderfiles( module(n), .False., nfiles, filename )
-          If ( nfiles .Gt. 0 ) Then
-            modname = module(n)%name
-            Call ucase( modname )
-            Write( lfn, '(//a," =",$)' ) Trim( modname )
-            If ( n .Eq. 1 ) Then
-              objStr = ' $(' // Trim( tobjStr ) // ')'
-            End If
-            objStr = Trim( objStr ) // ' $(' // Trim( modname ) // ')'
-
-            ! this block of code remove certain files that are not
-            ! needed in the MPAS-CMAQ coupled model, in specific MODULE
-            if (model_configuration == mpas_cmaq) then
-               if ((trim(modname) == 'PAR') .or.
-     &             (trim(modname) == 'DRIVER')) then
-                  j = 0
-                  do i = 1, nfiles
-                     if ((trim(filename(i)) .ne. 'distr_env.c') .and.
-     &                   (trim(filename(i)) .ne. 'advstep.F') .and.
-     &                   (trim(filename(i)) .ne. 'cmaq_main.F')) then
-                        j = j + 1
-                        filename(j) = filename(i)
-                     end if
-                  end do
-                  nfiles = j
-               end if
-            end if
-
-            Do i = 1, nfiles
-              pos = Index( filename(i), '.' )
-              If ( pos .Le. 0 ) Cycle
-              obj = filename(i)(1:pos) // 'o'
-              Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
-            End Do
-
-          End If
-        End Do
-      End If
-
-      Write( lfn, '(//"OBJS =",$)' )
-
-      if (model_configuration == mpas_cmaq) then
-         ! in the MPAS-CMAQ case, by adding this line, it will break the
-         ! fake circular dependency which was generated by bldmake due
-         ! to the fact that it does not able to recognize ifdef block,
-         ! at compile time between three files: get_env_mod.F90,
-         ! replacement_util_module.F, and UTILIO_DEFN.F
-         Write( lfn, '(1x,a/2x,a,$)' ) backslash, 'UTILIO_DEFN.o'
-      end if
-
-      nfields = getNumberOfFields( objStr, ' ' )
-      Do n = 1, nfields
-        Call getField( objStr, ' ', n, obj )
-        Write( lfn, '(1x,a/2x,a,$)' ) backslash, Trim( obj )
-      End Do
-      Write( lfn,'(1x)' )
-
-      Return
-      End Subroutine writeOBJS
-
-!-------------------------------------------------------------------------------
-!     WriteDEP routine:  Writes USE/MODULE and INCLUDE dependencies lines to Makefile
-!-------------------------------------------------------------------------------
-      Subroutine writeDEP( lfn )
-
-      Use ModelCFG
-
-      Implicit None
-
-! arguments
-      Integer lfn
-
-! functions
-      Integer getNumberOfFields
-
-! local variables
-      Character( FLD_LEN ) :: objname
-      Character( FLD_LEN ) :: reqStr 
-      Character( NAME_LEN ) :: modName
-      Character( NAME_LEN ) :: modFile
+      Character( REC_LEN ) :: record
+      Character( REC_LEN ) :: nextrecord
+      Character( FLD_LEN ) :: field
+      Character( FLD_LEN ) :: key
+      Character( FLD_LEN ) :: fields( MAX_FLD )
+      Character( FLD_LEN ) :: fortran
       Integer :: nfields
       Integer :: n
       Integer :: i
-      Integer :: j
-      Integer :: pos
-      Character( 1 )       :: tab = char(9)
+      Integer :: reclen
 
-      Logical :: incdep( n_includes )
-      Integer :: ndep
-      Character( FLD_LEN ) :: depFile( MAX_FILES+n_includes )
+      Real    :: Proceed = 0.0
 
-      Write( lfn, '("# dependencies"/)' )
+      Logical :: Eflag
 
-! loop thru each archive module and write list of source file dependencies
-      Do n = 1, n_modules
-        Do i = 1, module(n)%nfiles
-          ndep = 0
-          depFile = ''
+      Eflag = .False.
 
-! build object filename
-          objname = module(n)%file(i)%name
-          pos = Index( objname, '.' )
-          If ( pos .Gt. 0 ) objname = objname( 1:pos ) // 'o'
+      n_includes = 0
+      n_modules = 0
+      miscMod = 0
+      l_lib_3 = .FALSE.
+      l_lib_5 = .FALSE.
+      
+      make_options = ' '
 
-! parse USEs string to get module names 
-          nfields = getNumberOfFields( module(n)%file(i)%uses, ':' )
-          write( *,* ) ' '
-          If ( nfields .Gt. 2 ) Then 
-            write( *,* ) 'file,nfields-1 ', Trim( module( n )%file( i )%name ),
-     &                   ' ', nfields-1
-            Do j = 2, nfields-1
-              Call getField( module( n )%file( i )%uses, ':', j, modName )
-              Call getModFile( modName, modFile ) 
-              If ( Len_Trim( modFile ) .Gt. 0 ) Then 
-                write( *,* ) 'modName,modFile ', j, trim( modName ),
-     &                       ' ', trim( modFile )
-                ndep = ndep+ 1
-! change dependency file to object file
-                pos = Index( ModFile, '.' )
-                If ( pos .Gt. 0 ) DepFile( ndep ) = ModFile( 1:pos ) // 'o'
-              Else
-                write( *,* ) 'modName         ', j, trim( modName ),
-     &                       '  -------------'
-              End If
-            End Do
-          End If   ! has USEs files
+      model = 'a.out'
 
-! check for include file dependencies
-          Call getIncDep( module( n )%file( i )%path, incdep )
-          Do j = 1, n_includes
-            If ( incdep( j ) ) Then
-! Do not include mpif.h dependency
-              pos = Index( include( j )%path2, 'mpif' )
-              If ( pos .Eq. 0 ) Then
-                ndep = ndep + 1
-                depFile( ndep ) = include( j )%path2
-              End If
-  !         write( *,'(a,3i3,1x,a)' ) 'depend: ', n, j, ndep, trim( depFile( ndep ) )
+      f_compiler = 'mpiifort'
+      c_compiler = 'cc'
+      cpp = ' '
+      linker = ' '
+
+      f_flags = ' '
+      f90_flags = ' '
+
+      c_flags = ' '
+      cpp_flags = ' '
+      link_flags = ' '
+
+      Do
+        Read ( lfn, '(a)', iostat=status ) record
+        If ( status .Ne. 0 ) Exit
+
+! skip blank lines
+        If ( record .Eq. ' ' ) Cycle
+
+! skip comment lines
+        If ( Index( '!/', record(1:1) ) .Gt. 0 ) Cycle
+
+! append any continuation records
+        Do
+          ! check for eol - ';' character
+          If ( Index( record, ';' ) .Gt. 0 ) Then
+            reclen = Index( record, ';' )
+            record = record(1:reclen-1)
+            Exit  ! this Do
+          End If
+
+          Read ( lfn, '(a)', IOSTAT=status ) nextrecord
+          If ( status .Ne. 0 ) Then
+            Write(*,'("**ERROR** EOF reading continuation record")')
+            Exit
+          End If
+
+          Call LeftTrim( nextrecord )
+
+! check for record length exceeded
+          If ( (Len_Trim(record) + Len_Trim(nextrecord)) .Ge. (Len(record)) ) Then
+            Write(*,'(//"**ERROR** The maximum record length exceeded")')
+            Write(*,'("  Maximum length =",i8)') Len(record)
+            Write(*,'("  Record length = ",i8)') Len_Trim(record) + Len_Trim(nextrecord)
+            Stop
+          End If
+
+! append nextrecord to record
+          record = Trim( record ) // ' ' // Trim( nextrecord )
+
+        End Do
+
+        If ( debug ) Then
+          Write(*,'("Parsing record:",a)') Trim( record )
+        End If
+
+! replace tabs with spaces
+        Call replace( record, char(9), char(32), .False. )
+
+! replace spaces with tabs within quot marks
+        Call replace( record, char(32), char(9), .True. )
+
+! parse fields by spaces
+        nfields = getNumberOfFields( record, ' ' )
+        If ( nfields .gt. Size(fields) ) nfields = Size(fields)
+        fields = ' '
+
+        Do n = 1, nfields
+          Call getField( record, ' ', n, field )
+          Call replace( field, char(9), char(32), .False. )
+          Call rmQuots( field )
+          fields(n) = field
+        End Do
+
+! set key to upper case of field 1
+        key = fields(1)
+        Call ucase( key )
+
+! check for executable name
+        If ( key .Eq. 'MAKE_OPTIONS' ) Then
+          make_options = fields(2)
+          If ( verbose ) Write( *, '("make options set to ",a)' ) Trim( make_options )
+          Cycle
+        End If
+
+! check for executable name
+        If ( key .Eq. 'MODEL' ) Then
+          model = fields(2)
+          If ( verbose ) Write( *, '("Model set to ",a)' ) Trim( model )
+          Cycle
+        End If
+
+! check for repository name
+        If ( key .Eq. 'REPO' ) Then
+          repo = fields(2)
+          If ( verbose ) Write( *, '("Repository set to ",a)' ) Trim( repo )
+          Cycle
+        End If
+
+! check for full chemistry mechanism name
+        If ( key .Eq. 'MECHANISM' ) Then
+          mechanism = fields(2)
+          If ( verbose ) Write( *, '("Mechanism set to ",a)' ) Trim( mechanism )
+          Cycle
+        End If
+
+! check for external libraries
+        If ( key .Eq. 'LIB_BASE' ) Then
+          lib_base = fields(2)
+          If ( verbose ) Write( *, '("LIB_BASE set to ",a)' ) Trim( lib_base )
+          Cycle
+        End If
+
+        If ( key .Eq. 'LIB_1' ) Then
+          lib_1 = fields(2)
+          If ( verbose ) Write( *, '("LIB_1 set to ",a)' ) Trim( lib_1 )
+          Cycle
+        End If
+
+        If ( key .Eq. 'LIB_2' ) Then
+          lib_2 = fields(2)
+          If ( verbose ) Write( *, '("LIB_2 set to ",a)' ) Trim( lib_2 )
+          Cycle
+        End If
+
+        If ( key .Eq. 'LIB_3' ) Then
+          l_lib_3 = .TRUE.
+          lib_3 = fields(2)
+          If ( verbose ) Write( *, '("LIB_3 set to ",a)' ) Trim( lib_3 )
+          Cycle
+        End If
+ 
+        If ( key .Eq. 'LIB_4' ) Then
+          lib_4 = fields(2)
+          If ( verbose ) Write( *, '("LIB_4 set to ",a)' ) Trim( lib_4 )
+          Cycle
+        End If
+
+        If ( key .Eq. 'LIB_5' ) Then
+          l_lib_5 = .TRUE.
+          lib_5 = fields(2)
+          If ( verbose ) Write( *, '("LIB_5 set to ",a)' ) Trim( lib_5 )
+          Cycle
+        End If
+ 
+! check for Fortran compilers
+        If ( key .Eq. 'F_COMPILER' ) Then
+          f_compiler = fields(2)
+          If ( verbose ) Write( *, '("F_COMPILER set to ",a)' ) Trim( f_compiler )
+          Cycle
+        End If
+
+! check for compile flags
+        If ( key .Eq. 'FSTD' ) Then
+          fstd = fields(2)
+          If ( verbose ) Write( *, '("FSTD set to ",a)' ) Trim( fstd )
+          Cycle
+        End If
+
+        If ( key .Eq. 'DBG' ) Then
+          dbg = fields(2)
+          If ( verbose ) Write( *, '("DBG set to ",a)' ) Trim( dbg )
+          Cycle
+        End If
+
+        If ( key .Eq. 'F_FLAGS' ) Then
+          f_flags = fields(2)
+          If ( verbose ) Write( *, '("f_flags set to ",a)' ) Trim( f_flags )
+          Cycle
+        End If
+
+        If ( key .Eq. 'F90_FLAGS' ) Then
+          f90_flags = fields(2)
+          If ( verbose ) Write( *, '("f90_flags set to ",a)' ) Trim( f90_flags )
+          Cycle
+        End If
+
+! check for c compiler
+        If ( key .Eq. 'C_COMPILER' ) Then
+          c_compiler = fields(2)
+          If ( verbose ) Write( *, '("C_COMPILER set to ",a)' ) Trim( c_compiler )
+          Cycle
+        End If
+
+        If ( key .Eq. 'C_FLAGS' ) Then
+          c_flags = fields(2)
+          If ( verbose ) Write( *, '("C_FLAGS set to ",a)' ) Trim( c_flags )
+          Cycle
+        End If
+
+! check for preprocessor
+        If ( key .Eq. 'CPP' ) Then
+          cpp = fields(2)
+          If ( verbose ) Write( *, '("CPP set to ",a)' ) Trim( cpp )
+          Cycle
+        End If
+
+        If ( key .Eq. 'CPP_FLAGS' ) Then
+          cpp_flags = fields(2)
+          If ( verbose ) Write( *, '("CPP_FLAGS set to ",a)' ) Trim( cpp_flags )
+          Cycle
+        End If
+
+! check for linker
+        If ( key .Eq. 'LINKER' ) Then
+          linker = fields(2)
+          If ( verbose ) Write( *, '("LINKER set to ",a)' ) Trim( linker )
+          Cycle
+        End If
+
+        If ( key .Eq. 'LINK_FLAGS' ) Then
+          link_flags = fields(2)
+          If ( verbose ) Write( *, '("LINK_FLAGS set to ",a)' ) Trim( link_flags )
+          Cycle
+        End If
+
+        If ( key .Eq. 'IOAPI' ) Then
+          ioapi = fields(2)
+          If ( verbose ) Write( *, '("IOAPI set to ",a)' ) Trim( ioapi )
+          Cycle
+        End If
+
+        If ( key .Eq. 'NETCDF' ) Then
+          netcdf = fields(2)
+          If ( verbose ) Write( *, '("NETCDF set to ",a)' ) Trim( netcdf )
+          Cycle
+        End If
+        
+        If ( key .Eq. 'NETCDFF' ) Then
+          netcdff = fields(2)
+          If ( verbose ) Write( *, '("NETCDFF set to", a)' ) Trim( netcdff ) 
+          Cycle
+        End if
+
+        If ( key .Eq. 'MPICH' ) Then
+          mpich = fields(2)
+          If ( verbose ) Write( *, '("MPICH set to ",a)' ) Trim( mpich )
+          Cycle
+        End If
+
+        If ( key .Eq. 'INCLUDE' ) Then
+          n_includes = n_includes + 1
+          include( n_includes )%name = fields(2)
+          include( n_includes )%path = fields(3)
+          If ( verbose ) Write( *, '("INCLUDE ",a," = ",a)' )
+     &                            Trim( fields(2) ), Trim( fields(3) )
+          Cycle
+        End If
+
+        If ( key .Eq. 'MODULE' ) Then
+          if ((model_configuration == offline)    .or.
+     &        (model_configuration == wrf_cmaq)   .or.
+     &        ((model_configuration == mpas_cmaq) .and.
+!     &         ((fields(2)(1:6) .ne. "STENEX")    .and.
+     &          ((fields(2)(1:5) .ne. "PARIO")     .and.
+     &          (fields(2)(1:4) .ne. "isam")      .and.
+     &          (fields(2)(1:7) .ne. "couple/")   .and.
+!     &          (fields(2)(1:4) .ne. "hadv")      .and.
+     &          (fields(2)(1:4) .ne. "vadv")      .and.
+     &          (fields(2)(1:5) .ne. "hdiff")))) then
+             n_modules = n_modules + 1
+             module( n_modules )%name = fields(2)
+             module( n_modules )%version = 'HEAD'
+             If ( Len_Trim( fields(3) ) .Gt. 0 ) Then
+               If ( fields(3) .Ne. 'release' )  module( n_modules )%version = fields(3)
+             End If
+             Cycle
+          end if
+        End If
+
+        If ( key .Eq. 'MISC' ) Then
+          If ( miscMod .Eq. 0 ) Then   !! add MISC module for local files
+            n_modules = n_modules + 1
+            miscMod = n_modules
+            module( miscMod )%name = 'MISC'
+            module( miscMod )%version = 'LOCAL'
+            module( miscMod )%nfiles = 0
+          End If
+
+          Count_Misc_Files: Do i = 2, nfields
+            module( miscMod )%nfiles = module( miscMod )%nfiles + 1
+            If ( module( miscMod )%nfiles .Gt. MAX_FILES ) Then
+              Write( *, '(/"**ERROR** Number of MISC files exceed Maximum")' )
+              Eflag = .True.
+              Exit Count_Misc_Files
             End If
-          End Do
-              
-! write dependencies string
-          reqStr = ''
-          Do j = 1, ndep
-            If ( Len_Trim( reqStr ) .Eq. 0 ) Then
-              reqStr = Trim( objName ) // ':' // tab // depFile( j )
-            Else If ( Len_Trim( reqStr ) .Le. 60 ) Then
-              reqStr = Trim( reqStr ) // ' ' // depFile( j )
-            Else
-              Write( lfn,'(a,1x,a)' ) Trim( reqStr ), backslash
-              reqStr = tab // tab // depFile( j )
-            End If
-          End Do
 
-          If ( Len_Trim( reqStr ) .Gt. 0 ) Write( lfn,'(a)' ) Trim( reqStr )
+            module( miscMod )%file( module( miscMod )%nfiles )%name = fields(i)
+          End Do Count_Misc_Files
 
-        End Do    ! file loop
-      End Do    ! module loop
+          Cycle
+        End If
+
+! invalid key
+        If ( debug ) Then
+          Write( *, '(/"**Warning** input key:",a)' ) Trim( key )
+          Write( *, '("  on record:",a)' ) Trim( record )
+          Eflag = .True.
+        End If
+
+      End Do  ! read loop
+
+! set compilers to full path names
+      Call which( f_compiler, field, status )
+      If ( f_compiler(1:1) .Ne. '/' ) Then
+        If ( status .Eq. 0 )Then
+           f_compiler_path = field
+        Else
+           Write( *, '(/"**Error** FORTRAN compiler," a, " not found.")')
+     &                  Trim( f_compiler )
+           Eflag = .True.
+        End If
+      Else
+        f_compiler_path = Trim( f_compiler )
+      End If 
+
+      Call which( c_compiler, field, status )
+      If ( c_compiler(1:1) .Ne. '/' ) Then
+        If ( status .Eq. 0 )Then
+           c_compiler_path = field
+        Else
+           Write( *, '(/"**Error** C compiler," a, " not found.")')
+     &                  Trim( c_compiler )
+           Eflag = .True.
+        End If
+      Else
+        c_compiler_path = Trim( c_compiler )
+      End If 
+
+! set defaults
+      If ( linker .Eq. ' ' ) Then
+        Write( *, '(/"**Warning** LINKER not defined, using [F_COMPILER]")' )
+        If ( debug ) Eflag = .True.
+      End If
+      If ( linker .Eq. ' ' ) linker = '$(FC)'
+
+      If ( cpp .Eq. ' ' ) Then
+        Write( *, '(/"**Warning** CPP not defined, using [F_COMPILER]")' )
+        If ( debug ) Eflag = .True.
+      End If
+      If ( cpp .Eq. ' ' ) cpp = '$(FC)'   
+
+      If ( Fflags .Eq. ' ' ) Then
+        Write( *, '(/"**Warning** F_FLAGS not defined, using [f_FLAGS]")' )
+        Write( *, '(/"Compiling *.F files will fail with preprocessing required.")')
+        If ( debug ) Eflag = .True.
+      End If
+      If ( Fflags .Eq. ' ' ) Fflags = '$(f_FLAGS)'
+
+      If ( F90flags .Eq. ' ' ) Then
+        Write( *, '(/"**Warning** F90_FLAGS not defined, using [f90_FLAGS]")' )
+        Write( *, '(/"Compiling *.F90 files will fail with preprocessing required.")')
+        If ( debug ) Eflag = .True.
+      End If
+      If ( F90flags .Eq. ' ' ) F90flags = '$(f90_FLAGS)'
+ 
+      If ( Eflag ) Then
+        Write( *, '(/"The above problems found in the CFG file.",
+     &              /"Correct build script if needed.")')
+        Stop
+      End If
 
       Return
-      End Subroutine writeDEP 
+      End Subroutine readCFG
 
 !-------------------------------------------------------------------------------
-!     WriteRules routine:  Writes rules to Makefile
+!     Print Help page for Config-file format
 !-------------------------------------------------------------------------------
-      Subroutine writeRules( lfn )
+      Subroutine cfgHelp()
 
-      Use ModelCFG
+      Implicit None
+
+      Write( *, '(/"   ***** BLDMAKE Configuration file Format *****",/)' )
+
+      Write( *, '(/"       Keys                       Arguments")' )
+      Write( *, '( "  ---------------  --------------------------------------------")' )
+
+      Write( *, '( "   Model           (Model Executable Name)                     ")' )
+      Write( *, '( "   Repo            (Model Repository Name)                     ")' )
+      Write( *, '( "   Mechanism       (Model Mechanism Name)                      ")' )
+
+      Write( *, '(/"   F_Compiler      (Fortran Compiler)                          ")' )
+      Write( *, '( "   f_FLAGS         (Fortran Compiler options for .f sources)   ")' )
+      Write( *, '( "   f90_FLAGS       (Fortran Compiler options for .f90 sources) ")' )
+
+      Write( *, '(/"   C_Compiler      (C Compiler)                                ")' )
+      Write( *, '( "   C_FLAGS         (C Compiler options for .c sources)         ")' )
+
+      Write( *, '(/"   CPP             (Pre-Compiler)                              ")' )
+      Write( *, '( "   CPP_FLAGS       (Pre-Compiler options)                      ")' )
+
+      Write( *, '(/"   LINKER          (Linker)                                    ")' )
+      Write( *, '( "   LINK_FLAGS      (Linker options)                            ")' )
+
+!     Write( *, '(/"   LIBRARIES       (Libraries in ''-L/-l'' format)             ")' )
+      Write( *, '(/"   IOAPI           (Libraries in ''-L/-l'' format)             ")' )
+      Write( *, '(/"   NETCDF          (Libraries in ''-L/-l'' format)             ")' )
+      Write( *, '(/"   NETCDFF         (Libraries in ''-L/-l'' format)             ")' )
+      Write( *, '(/"   MPICH           (Libraries in ''-L/-l'' format)             ")' )
+
+      Write( *, '(/"   INCLUDE         (Include Subsitution Name) (File)           ")' )
+
+      Write( *, '(/"   Module          (GIT Subdir Name)                           ")' )
+
+      Write( *, '(/"   MISC            (Local source files)                        ")' )
+
+      Write( *, '(//)' )
+
+      Return
+      End Subroutine cfgHelp
+
+!-------------------------------------------------------------------------------
+!     Build list of files from each module directory
+!-------------------------------------------------------------------------------
+      Subroutine git_export( status )
 
       Implicit None
 
 ! arguments
-      Integer              :: lfn
+      Integer :: status
+
+! functions
+      Integer system
+      Integer getNumberOfFields
 
 ! local variables
-      Integer              :: n
-      Character( FLD_LEN ) :: record
-      Character( 1 )       :: tab = char( 9 )
+      Integer :: lfn = 25
+      Integer :: n
+      Integer :: i
+      Integer :: j
+      Integer :: npaths
+      Integer :: pos
+      Character( FLD_LEN ) :: scrfile
+      Character( REC_LEN ) :: record
+      Character( FLD_LEN ) :: path
+      Character( FLD_LEN ) :: toFile
+      Character( FLD_LEN ) :: cmdline
+      Logical :: found
+      Logical :: Eflag 
 
-      if (model_configuration == wrf_cmaq) then
-         Write( lfn, *)
-         Write( lfn, *) 'LIBTARGET    = cmaq'
-         Write( lfn, *) 'TARGETDIR    = ./'
-         Write( lfn, *) '$(LIBTARGET) : $(OBJS)'
-         Write( lfn, '(a,a, "$(AR) $(ARFLAGS) ../main/libcmaqlib.a $(OBJS)"/)' ) tab, tab
-         Write( lfn, *) 'include ../configure.wrf'
-      else if (model_configuration == mpas_cmaq) then
-         Write( lfn, *)
-         Write( lfn, *) 'cmaq: $(OBJS)'
-         Write( lfn, '(a,a, "ar -ru libcmaq.a $(OBJS)"/)' ) tab, tab
-      end if
+      If ( git_local ) VPATH = '$(REPOROOT):'
 
-! build SUFFIXES record
-      record = '.SUFFIXES:'
+      Eflag = .False.
+      Do n = 1, n_modules
+         If ( n .Eq. miscMod ) Cycle   !! skip MISC module
+! create filename for scratch file
+        Call getSCRNAME( scrfile )
+! run ls command using system function
+        path = Trim( reporoot ) // '/' // module(n)%name
+        cmdline = 'ls -1 ' // Trim(path)
+        status = system( Trim(cmdline) // ' > ' // Trim(scrfile) )
+        If ( status .Ne. 0 ) Then
+           Write( *, '(/,"**ERROR** The Path, ",a, /, 
+     &                   " to module ",a," does not exist",/)' )
+     &                   Trim( path ),Trim( module(n)%name )
+          Eflag = .True.
+        End If
+      End Do
+! close and delete command output file
+      Close ( unit=lfn, status='delete' )
+      If ( Eflag ) Then
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")')
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")')
+          Write( *, '("The above error(s) occurred finding the modules.")')
+          Write( *, '("CHECK VALUE OF REPOROOT or MODULE NAME IN THE BUILD SCRIPT.")')
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")')
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",3/)')
+          Stop
+      End If
 
-      Do n = 1, Size( extension )
-        record = Trim( record ) // ' ' // extension( n )
+! loop thru each module directory and extract its files
+      Do n = 1, n_modules
+        If ( n .Eq. miscMod ) Cycle   !! skip MISC module
+
+        If ( debug .Or. verbose ) Then
+          Write(*,'(//,"Building file list for module ",a)') Trim(module(n)%name)
+        End If
+
+! create filename for scratch file
+        Call getSCRNAME( scrfile )
+
+        path = Trim( reporoot ) // '/' // module(n)%name
+
+        cmdline = 'ls -1 ' // Trim(path)
+
+! run ls command using system function
+        status = system( Trim(cmdline) // ' > ' // Trim(scrfile) )
+        If ( status .Ne. 0 ) Then
+           Write( *, '(/,"**Warning** Failed to get file list for module, ",a, /, 
+     &                   " at path",a,/)' )
+     &                   Trim( module(n)%name ), Trim( path )
+           Write( *, '("Check value of reporoot OR module name in the build script.")')
+        End If
+
+! open scratch file to capture ls results
+        Open ( unit=lfn, file=scrfile, iostat=status )
+        If ( status .Ne. 0 ) Then
+          Write( *, '("**ERROR** cannot Open scratch file to capture checkout results"/)')
+          Stop
+        End If
+
+! add module name to VPATH
+        If ( git_local ) VPATH = Trim(VPATH) // '$(REPOROOT)/'
+     &                         // Trim(module(n)%name) // ':'
+
+! remove any existing files from list
+        module(n)%nfiles = 0
+        module(n)%file = file_type(' ',' ',' ',' ',.False.)
+
+! read output record to obtain file name
+        Do   ! until iostat = 0
+          Read ( lfn,'(a)',iostat=status ) record
+          If ( status .Ne. 0 ) Exit
+
+          module(n)%nfiles = module(n)%nfiles + 1
+          j = module(n)%nfiles
+          module(n)%file(j)%name = record        
+          module(n)%file(j)%path = Trim( path ) // '/' // record
+
+          If ( debug .or. verbose ) Then
+            Write( *, '("  file ",a," added to make list")' )
+     &                 Trim( module(n)%file(j)%path )
+          End If
+
+          if ( .Not. git_local ) Then
+! copy file to current directory
+            call copyfile( module( n )%file( j )%path, module( n )%file( j )%name, status )
+! set file path to name
+            module( n )%file( j )%path = module( n )%file( j )%name
+          End If
+
+        End Do
+
+        If (  module(n)%nfiles .Le. 0 ) Then
+           Write( *, '(/,"**Warning** No files found for module, ",a, /, 
+     &                   " at path",a,/)' )
+     &                   Trim( module(n)%name ), Trim( path )
+        End If 
+! close and delete command output file
+        Close ( unit=lfn, status='delete' )
+
+! rename module name to first directory in path   
+        path = module( n )%name
+        pos = Index(path, '/')
+        If ( pos .Gt. 0 ) module( n )%name = path( 1:pos-1 )
+
+      End Do     ! end of module loop
+
+! copy MISC files to local directory
+      If ( miscMod .Ne. 0 ) Then
+        Do n = 1, module( miscMod )%nfiles
+
+          path = module( miscMod )%file( n )%name
+! create filename for scratch file
+         Call getSCRNAME( scrfile )
+! check if file exists
+          cmdline = 'ls ' // Trim(path)
+          status = system( Trim(cmdline) // ' > ' // Trim(scrfile) )
+          If ( status .Ne. 0 ) Then
+             Write( *, '(/,"**ERROR** The file Path, ",a, /, 
+     &                     " in Misc. module does not exist",/)' )
+     &                     Trim( path )
+            Eflag = .True.
+            Cycle
+          End If
+! copy misc file to current directory
+          npaths = getNumberOfFields( path,'/' )
+          Call getField( path, '/', npaths, toFile )
+          Call copyfile( path, toFile, status )
+          If ( status .Ne. 0 ) Then
+             Write( *, '(/,"**ERROR** The file, ",a, /, 
+     &                     " in Misc. module was not copied to build directory",/)' )
+     &                     Trim( path )
+            Eflag = .True.
+            Cycle
+          End If
+          module( miscMod )%file( n )%name = toFile
+          module( miscMod )%file( n )%path = toFile
+
+! If file replaces an extracted file, Then add 'replaced' to extracted file name
+          Call rename( toFile, Trim( toFile ) // '.replace', path )
+
+        End Do
+        If ( Eflag ) Then
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")')
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")')
+          Write( *, '("The above error(s) occurred finding or copying the file(s) in Misc. modules.")')
+          Write( *, '("CHECK VALUE(S) IN THE BUILD SCRIPT.")')
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")')
+          Write( *, '("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",3/)')
+          Stop
+        End If
+! close and delete command output file
+        Close ( unit=lfn, status='delete' )
+
+      End If      ! miscMod condition
+
+! get F90 module name and USE statements for each source file
+      Do n = 1, n_modules
+        Call findMods( module(n) )
+      End Do
+! find and set global F90 modules
+      Call findGlobal()
+
+      status = 0
+      Return
+      End Subroutine git_export
+
+!-------------------------------------------------------------------------------
+!     get filename of F90 module
+!-------------------------------------------------------------------------------
+      Subroutine getModFile( modName, modFile )
+
+      Implicit None
+
+! arguments
+      Character(*) :: modName
+      Character(*) :: modFile
+
+! local variables
+      Integer n
+      Integer i
+
+      modFile = ' '
+
+      Do n = 1, n_modules
+        Do i = 1, module(n)%nfiles
+          If ( modName .Eq. module(n)%file(i)%mod_name ) Then
+            modFile = module(n)%file(i)%name
+            Return
+          End If
+        End Do
       End Do
 
-      Write( lfn, '(/,a)') Trim( record )
+      Return
+      End Subroutine getModFile
 
-      if (model_configuration == offline) then
-         Write( lfn, '(/"$(EXEC): $(OBJS)")' )
-         Write( lfn, '(a,"$(LINKER) $(LINK_FLAGS) $(OBJS) $(LIBRARIES) -o $@"/)' ) tab
-      end if
+!-------------------------------------------------------------------------------
+!     rename filename in module list
+!-------------------------------------------------------------------------------
+      Subroutine rename( oldName, newName, path )
 
-      Write( lfn, '(".F.o:")' )
-      Write( lfn, '(a,"$(FC) -c $(F_FLAGS) $(CPP_FLAGS) $(INCLUDES) $<"/)' ) tab
+      Implicit None
 
-      Write( lfn, '(".f.o:")' )
-      Write( lfn, '(a,"$(FC) -c $(F_FLAGS) $<"/)' ) tab
+! arguments
+      Character(*) :: oldName
+      Character(*) :: newName
+      Character(*) :: path
 
-      Write( lfn, '(".F90.o:")' )
-      Write( lfn, '(a,"$(FC) -c $(F90_FLAGS) $(CPP_FLAGS) $(INCLUDES) $<"/)' ) tab
+! local variables
+      Integer :: n
+      Integer :: i
 
-      Write( lfn, '(".f90.o:")' )
-      Write( lfn, '(a,"$(FC) -c $(F90_FLAGS) $<"/)' ) tab
+      Do n = 1, n_modules
+        If ( n .Eq. miscMod ) Cycle
 
-      Write( lfn, '(".c.o:")' )
-      Write( lfn, '(a,"$(CC) -c $(C_FLAGS) $<"/)' ) tab
-
-      Write( lfn, '("clean:")' )
-  !   Write( lfn, '(a,"rm -f $(OBJS) $(MODEL) *.mod"/)' ) tab
-      Write( lfn, '(a,"rm -f $(OBJS) *.mod"/)' ) tab
-
-      Write( lfn, '(1x)' )
+        Do i = 1, module(n)%nfiles
+          If ( module(n)%file(i)%name .eq. oldName ) Then
+            module(n)%file(i)%name = Trim( newName )
+            module(n)%file(i)%path = Trim( module(n)%file(i)%path ) // '.replaced'
+            Write(*,'("replacing file [",a,":",a,"] with ",a)')
+     &         Trim( module(n)%name ), Trim( oldName ), Trim( path )
+          End If
+        End Do  ! file loop
+      End Do  ! module loop
 
       Return
-      End Subroutine writeRules
+      End Subroutine rename
+
+!-------------------------------------------------------------------------------
+!     Identify Fortran 90 module and use statements in source files
+!-------------------------------------------------------------------------------
+      Subroutine findMods( srcModule )
+
+      Implicit None
+
+! arguments
+      Type( module_type ) :: srcModule
+
+! local variables
+      Integer :: status
+      Integer :: lfn = 25
+      Logical :: isSrc
+      Integer :: n
+      Integer :: i
+      Character( REC_LEN ) :: record
+      Character( FLD_LEN ) :: field
+
+! loop thru files and search for Module and use statements
+      Do n = 1, srcModule%nfiles
+
+        ! check if file is a source file
+        isSrc = .False.
+        Do i = 1, Size(extension)
+          If ( Index( srcModule%file(n)%name, extension(i) ) .gt. 0 ) Then
+            isSrc = .True.
+            Exit
+          End If
+        End Do
+
+        ! skip If not a source file
+        If ( .Not. isSrc ) Cycle
+
+        srcModule%file(n)%mod_name = ' '
+        srcModule%file(n)%uses = ':'
+
+        ! Open file and scan for MODULE and USE statements
+        Open (Unit=lfn, File=srcModule%file(n)%path, Status='OLD', Iostat=status)
+        If ( status .Ne. 0 ) Then
+          Write(*,'("**ERROR** Cannot Open source file:",a)') Trim(srcModule%file(n)%name)
+          Stop
+        End If
+
+        Do
+          Read (lfn,'(a)',iostat=status) record
+          If ( status .Ne. 0 ) Exit
+
+          Call ucase( record )
+          Call LeftTrim( record )
+          Call replace( record, ',', ' ', .False. )
+
+          If ( record(1:7) .Eq. 'MODULE ' .And.
+     &         record(8:16) .Ne. 'PROCEDURE' ) Then
+            Call getField( record, ' ', 2, field )
+            srcModule%file(n)%mod_name = field
+          End If
+
+          If ( record(1:4) .Eq. 'USE ' ) Then
+            Call getField( record, ' ', 2, field )
+
+            ! add modules to uses if not in list
+            If ( Index( srcModule%file(n)%uses, ':'// Trim(field) // ':' ) .Eq. 0 ) Then
+              srcModule%file(n)%uses = Trim(srcModule%file(n)%uses) // Trim( field ) // ':'
+            End If
+          End If
+
+        End Do   ! read loop
+
+        Close (unit=lfn)
+      End Do  !  file loop
+
+      Return
+      End Subroutine findMods
+
+!-------------------------------------------------------------------------------
+!     find and set global F90 modules
+!-------------------------------------------------------------------------------
+      Subroutine findGlobal()
+
+      Implicit None
+
+! local variables
+      Integer :: m
+      Integer :: n
+      Integer :: i
+      Integer :: j
+      Logical :: sorted
+      Character( FLD_LEN ) :: modStr
+
+      If ( verbose .or. debug ) Then
+        Write( *, '(/"Determining global module files")' )
+      End If
+
+! loop thru each module and check If Module is used in other modules
+      Do m = 1, n_modules
+        if ( (trim( module(m)%name ) .Eq. 'STENEX' ) .or.
+     &       (trim( module(m)%name ) .Eq. 'PARIO' ) ) cycle
+        Do i = 1, module(m)%nfiles
+          If ( module(m)%file(i)%mod_name .Eq. ' ' ) Cycle
+          modstr = ':' // Trim(module(m)%file(i)%mod_name) // ':'
+
+          Do n = 1, n_modules
+            If ( ( n .Eq. m ) .or.
+     &           ( trim( module(n)%name ) .Eq. 'STENEX' ) .or.
+     &           ( trim( module(n)%name ) .Eq. 'PARIO' ) ) cycle
+            If ( module(m)%file(i)%global_module ) Exit
+
+            Do j = 1, module(n)%nfiles
+
+              If ( Index( module(n)%file(j)%uses, Trim( modstr ) ) .gt. 0 ) Then
+                module(m)%file(i)%global_module = .True.
+                If ( verbose .Or. debug ) Then
+                  Write( *, '("  file ",a," determined to be global")' )
+     &                 Trim( module(m)%file(i)%name )
+                End If
+                Exit
+              End If
+
+            End Do    ! inner file loop (j)
+          End Do    ! inner module loop (n)
+        End Do    ! outer file loop (i)
+      End Do    ! outer module loop (m)
+
+! loop thru each module and check If global Module is used
+      Do
+        sorted = .True.
+        Do m = 1, n_modules
+          if ( ( trim( module(m)%name ) .Eq. 'STENEX' ) .or.
+     &         ( trim( module(m)%name ) .Eq. 'PARIO' ) ) cycle
+          Do i = 1, module(m)%nfiles
+            If ( module(m)%file(i)%global_module ) Then
+              modstr = ':' // Trim(module(m)%file(i)%mod_name) // ':'
+
+              Do n = 1, n_modules
+                if ( ( trim( module(n)%name ) .Eq. 'STENEX' ) .or.
+     &               ( trim( module(n)%name ) .Eq. 'PARIO' ) ) cycle
+                Do j = 1, module(n)%nfiles
+                  If ( module(n)%file(j)%global_module ) Cycle
+
+                  modstr = ':' // Trim( module(n)%file(j)%mod_name ) // ':'
+
+                  If ( Index( module(m)%file(i)%uses, Trim( modstr ) ) .Gt. 0 ) Then
+                    module(n)%file(j)%global_module = .True.
+                    If ( verbose .Or. debug ) Then
+                      Write(*,'("  file ",a," determined to be global")')
+     &                   Trim( module(n)%file(j)%name )
+                    End If
+                    sorted = .False.
+                  End If
+
+                End Do    ! inner file loop (j)
+              End Do    ! inner module loop (n)
+            End If    ! if global module
+          End Do    ! outer file loop (i)
+        End Do    ! outer module loop (m)
+
+        If ( sorted ) Exit
+      End Do    ! sort loop
+
+      Return
+      End Subroutine findGlobal
+
+!-------------------------------------------------------------------------------
+!     Order files so F90 modules come before files that USE them
+!-------------------------------------------------------------------------------
+      Subroutine orderfiles( srcModule, global, nfiles, filename )
+
+      Implicit None
+
+! arguments
+      Type( module_type )  :: srcModule              ! in
+      Logical :: global                              ! in
+      Integer :: nfiles                              ! out
+      Character( FLD_LEN ) :: filename( MAX_FILES )  ! out
+
+! local variables
+      Character( FLD_LEN ) :: modname( MAX_FILES )
+      Character( FLD_LEN ) :: usename( MAX_FILES )
+
+      Character( FLD_LEN ) :: filetemp
+      Character( FLD_LEN ) :: modtemp
+      Character( FLD_LEN ) :: usetemp
+
+      Integer :: n
+      Integer :: i
+      Integer :: m
+      Logical :: isSrc
+      Logical :: sorted
+      Integer :: msort
+      Integer :: nmodfiles
+
+! Build list of files to sort
+      nfiles = 0
+! If global, build list from all modules
+      If ( global ) Then
+        Do n = 1, n_modules
+          Do i = 1, module(n)%nfiles
+            If ( module(n)%file(i)%global_module ) Then
+              nfiles = nfiles + 1
+              filename( nfiles ) = module(n)%file(i)%name
+              modname( nfiles )  = module(n)%file(i)%mod_name
+              usename( nfiles )  = module(n)%file(i)%uses
+            End If
+
+          End Do
+        End Do
+      End If     ! global
+! If not global, build list from srcModule
+      If ( .Not. global ) Then
+        Do n = 1, srcModule%nfiles
+
+          ! Skip if a global_module
+          If ( srcModule%file(n)%global_module ) Cycle
+
+          ! Check if file is a source file
+          isSrc = .False.
+          Do i = 1, Size( extension )
+            If ( Index( srcModule%file(n)%name, extension(i) ) .Gt. 0 ) Then
+              isSrc = .True.
+              Exit
+            End If
+          End Do
+
+          ! Skip if not a source file
+          If ( .Not. isSrc ) Cycle
+
+          nfiles = nfiles + 1
+          filename( nfiles ) = srcModule%file(n)%name
+          modname( nfiles )  = srcModule%file(n)%mod_name
+          usename( nfiles )  = srcModule%file(n)%uses
+        End Do  !  file loop
+      End If   ! not global
+! Count number of module files
+      nmodfiles = 0
+      Do n = 1, nfiles
+        If ( modname(n) .Ne. ' ' ) nmodfiles = nmodfiles + 1
+      End Do
+      If ( nmodfiles .Gt. 0 ) Then
+        ! Sort file list so modules are at the top
+        msort = nfiles
+        Do
+          sorted = .True.
+          msort = msort - 1
+
+          Do n = 1, msort
+            If ( modname(n) .Eq. ' ' .And. modname(n+1) .Ne. ' ' ) Then
+              filetemp = filename(n)
+              modtemp  = modname(n)
+              usetemp  = usename(n)
+
+              filename(n) = filename(n+1)
+              modname(n)  = modname(n+1)
+              usename(n)  = usename(n+1)
+
+              filename(n+1) = filetemp
+              modname(n+1)  = modtemp
+              usename(n+1)  = usetemp
+              sorted = .False.
+            End If
+          End Do
+
+          If ( sorted ) Exit
+        End Do    ! end of sort loop to put modules at top
+
+! Sort module files where modules are before uses
+        sorted = .false.
+        n = 1
+        do while ((.not. sorted) .and. (n < nmodfiles))
+
+          sorted = .true.
+
+          Do m = n+1, nmodfiles     ! module name loop
+
+             modtemp = ':' // Trim(modname(m)) // ':'
+             If ( Index(usename(n), Trim(modtemp) ) .Gt. 0 ) Then
+               filetemp = filename(n)
+               modtemp  = modname(n)
+               usetemp  = usename(n)
+
+               filename(n) = filename(m)
+               modname(n)  = modname(m)
+               usename(n)  = usename(m)
+
+               filename(m) = filetemp
+               modname(m)  = modtemp
+               usename(m)  = usetemp
+               sorted = .False.
+              End If
+          End Do
+
+        End Do
+      End If  ! contains module files
+
+      Return
+      End Subroutine orderfiles
+
+!-------------------------------------------------------------------------------
+!     Identify include file depEndencies of a source file
+!-------------------------------------------------------------------------------
+      Subroutine getIncDep( srcFile, incdep )
+
+      Implicit None
+
+! arguments
+      Character(*) :: srcFile 
+      Logical :: incdep(n_includes) 
+
+! local variables
+      Integer :: status
+      Integer :: lfn = 25
+      Integer :: n
+      Character( REC_LEN ) :: record
+      Character( FLD_LEN ) :: field
+
+      incdep = .False.
+
+! open source file
+      Open ( unit=lfn, FILE=srcFile, STATUS='OLD', IOSTAT=status )
+      If ( status .Ne. 0 ) Then
+        Write(*,'("**ERROR** Cannot Open source file:",a)') Trim( srcFile )
+        Return
+      End If
+
+! loop thru file and search for INCLUDE statements
+      Do
+        Read ( lfn,'(a)',iostat=status ) record
+        If ( status .Ne. 0 ) Exit
+
+        field = record
+        Call LeftTrim( field )
+        Call ucase( field )
+
+        If ( field( 1:7 ) .Eq. 'INCLUDE' ) Then
+      
+          Do n = 1, n_includes
+            If ( .Not. incdep(n) ) Then
+              If ( Index( record,Trim(include(n)%name) ) .Gt. 0 ) incdep(n) = .True.
+            End If
+          End Do  ! includes loop
+       
+        End If  ! INCLUDE record
+
+      End Do   ! read loop
+
+      Close ( unit=lfn )
+
+      Return
+      End Subroutine getIncDep
+
+      End Module ModelCfg
