@@ -226,6 +226,7 @@
 
       Do
         Read ( lfn, '(a)', iostat=status ) record
+        write (*,*) "RECORD ", record
         If ( status .Ne. 0 ) Exit
 
 ! skip blank lines
