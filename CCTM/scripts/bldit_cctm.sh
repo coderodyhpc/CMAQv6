@@ -15,12 +15,6 @@ set -euo pipefail
  export Vrsn=15.2
  echo "Compiler is set to $compiler"
 
-set +u                      # the config file may reference unset variables
-source ./config_cmaq.sh
-set -u
-
-set -x                      # csh: "set echo"
-
 # =======================================================================
 #> Begin User Input Section
 # =======================================================================
