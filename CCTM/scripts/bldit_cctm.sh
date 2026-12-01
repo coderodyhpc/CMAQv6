@@ -15,11 +15,6 @@ set -euo pipefail
  export Vrsn=15.2
  echo "Compiler is set to $compiler"
 
-#> Source the config file to set the build environment
-#  (config_cmaq.sh is the Bash port of config_cmaq.csh)
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-cd "${script_dir}/../.."
-
 set +u                      # the config file may reference unset variables
 source ./config_cmaq.sh
 set -u
