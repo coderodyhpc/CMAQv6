@@ -1,19 +1,16 @@
-#!/usr/bin/env bash
-#
-# ======================= CCTMv6.X Build Script =========================
-# Usage: bldit_cctm.sh <compiler> [<version>] &> bldit.cctm.log
-# Requirements: I/O API & netCDF libraries, a Fortran compiler,
-#               and MPI for multiprocessor computing
-#
-# To report problems or request help with this script/program:
-#             http://www.cmascenter.org
-# =======================================================================
+#!/bin/bash
 set -euo pipefail
 
-#> Manual set-up
+#> Set Compiler Identity by User Input: Options -> intel | pgi | gcc
  export compiler=gcc
  export Vrsn=15.2
  echo "Compiler is set to $compiler"
+
+#> Source the config.cmaq file to set the build environment
+ cd ../..
+ source ./config_cmaq.sh
+
+ set echo
 
 # =======================================================================
 #> Begin User Input Section
